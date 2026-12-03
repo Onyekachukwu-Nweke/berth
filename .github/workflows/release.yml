@@ -1,0 +1,88 @@
+# On a version tag (v1.2.3), build Berth's images for amd64 and arm64, push
+# them to GitHub's container registry, and publish a GitHub release carrying
+# install.sh (stamped with the version) and the compose file it downloads.
+# A tag with a hyphen (v1.2.3-rc.1) is a prerelease: no "latest" tags.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: berth-api
+            context: backend
+          - name: berth-web
+            context: frontend
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Image name
+        id: image
+        # Registry names must be lowercase; the account name isn't.
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.name }}" >>"$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          # v1.2.3 -> 1.2.3, 1.2, latest; prereleases get only their own tag.
+          # The v-prefixed tag is what install.sh and the compose file pin to.
+          tags: |
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Stamp the version into install.sh
+        run: |
+          mkdir -p dist
+          sed "s/__BERTH_VERSION__/${GITHUB_REF_NAME}/" deploy/install.sh >dist/install.sh
+          cp deploy/docker-compose.yml dist/docker-compose.yml
+          grep -q "BERTH_RELEASE=\"${GITHUB_REF_NAME}\"" dist/install.sh
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=(--generate-notes --verify-tag)
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/install.sh dist/docker-compose.yml "${flags[@]}"

@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE } from "@/lib/session-cookie";
 
-// Routes reachable without a session: the sign-in page and the sign-in flow.
-const PUBLIC = ["/login", "/api/auth/login", "/api/auth/callback"];
+// Routes reachable without a session: the sign-in page and the sign-in flow,
+// and first-run setup (guarded by its setup token, refused once set up).
+const PUBLIC = ["/login", "/api/auth/login", "/api/auth/callback", "/setup", "/api/setup"];
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;

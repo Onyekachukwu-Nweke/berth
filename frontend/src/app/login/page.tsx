@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { GithubMark, LogoMark } from "@/components/icons";
+import { authConfig } from "@/lib/auth-config";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata = { title: "Sign in" };
@@ -11,7 +12,7 @@ const ERRORS: Record<string, string> = {
   state: "The sign-in link expired or was opened twice. Start again.",
   exchange: "GitHub didn't accept the sign-in. Start again.",
   backend: "Couldn't reach the Berth API. Try again in a moment.",
-  config: "Sign-in isn't configured on this install (GITHUB_CLIENT_ID is missing).",
+  config: "Sign-in isn't configured on this install yet.",
 };
 
 export default async function LoginPage({
@@ -20,6 +21,9 @@ export default async function LoginPage({
   searchParams: Promise<{ error?: string; next?: string }>;
 }) {
   const { error, next } = await searchParams;
+  // Until the GitHub App exists there's nothing to sign in with.
+  const config = await authConfig();
+  if (config && !config.configured) redirect("/setup");
   if (!error && (await getCurrentUser())) redirect(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
   const href = `/api/auth/login${next ? `?next=${encodeURIComponent(next)}` : ""}`;
 

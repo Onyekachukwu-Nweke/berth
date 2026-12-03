@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { authConfig } from "@/lib/auth-config";
 import { publicOrigin } from "@/lib/public-url";
 import { OAUTH_STATE_COOKIE } from "@/lib/session-cookie";
 
@@ -7,10 +8,14 @@ import { OAUTH_STATE_COOKIE } from "@/lib/session-cookie";
 // installed, and what a person can touch is their own access on GitHub.
 export async function GET(request: Request) {
   const origin = publicOrigin(request);
-  const clientId = process.env.GITHUB_CLIENT_ID;
-  if (!clientId) {
-    return NextResponse.redirect(`${origin}/login?error=config`);
+  const config = await authConfig();
+  if (!config) {
+    return NextResponse.redirect(`${origin}/login?error=backend`);
   }
+  if (!config.configured) {
+    return NextResponse.redirect(`${origin}/setup`);
+  }
+  const clientId = config.clientId;
   const next = new URL(request.url).searchParams.get("next") ?? "/";
   const state = crypto.randomUUID();
   const url = new URL("https://github.com/login/oauth/authorize");

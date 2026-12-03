@@ -75,7 +75,7 @@ Install Berth on its own server with one command. Nothing is cloned or built the
 
 1. **A server for Berth only.** 2 vCPU and 2–4 GB of RAM (Ubuntu or Debian) is enough. Keep it apart from the servers Berth deploys to: Caddy needs ports 80 and 443, and this machine will hold SSH keys to all the others.
 2. **A domain** such as `deploy.example.com`, with a DNS A record pointing at the server, and ports 80 and 443 open.
-3. **A GitHub App**, owned by your organization (when there are no "deploy from" rules, developers deploy from the App owner's repos). Create it with the settings in `.env.example`, set its callback URL to `https://deploy.example.com/api/auth/callback`, make it **public**, install it on the organization, and download its private key to the server.
+3. **Owner access to your GitHub organization.** Berth creates its own GitHub App during setup, owned by the organization. When there are no "deploy from" rules, developers deploy from the App owner's repos.
 
 **Install**
 
@@ -86,12 +86,16 @@ curl -fsSL https://github.com/Onyekachukwu-Nweke/berth/releases/latest/download/
 
 The installer:
 - installs Docker if it's missing;
-- asks for the GitHub App's ID, slug, client ID, client secret and private-key path, unless you pass them as options (`--help` lists them);
+- generates a one-time setup link for creating the GitHub App;
 - generates `BERTH_MASTER_KEY` and the database password into `/opt/berth/.env`, readable only by root;
 - starts Postgres, the API, the web app and Caddy, and waits until Berth answers;
 - schedules a nightly database backup to `/opt/berth/backups`, keeping 14 days.
 
-Then open `https://deploy.example.com`. Caddy keeps retrying the certificate until DNS points at the server.
+Then open the **setup link** the installer printed (`https://deploy.example.com/setup?token=…`). Caddy keeps retrying the certificate until DNS points at the server.
+
+**Setup** creates Berth's GitHub App from a manifest. You enter the organization, a name for the App and the admins' GitHub logins, then click **Create GitHub App**. GitHub shows the App with its permissions and addresses filled in. You click Create, install it on the organization, choose its repositories, and sign in. Berth stores the App's keys encrypted in its database, and nothing is copied by hand. Only someone with the setup link can do this, and it locks once the App exists. If you lose the link, it's `BERTH_SETUP_TOKEN` in `/opt/berth/.env`.
+
+To use a GitHub App you created yourself instead, pass `--github-app-id`, `--github-app-slug`, `--github-client-id`, `--github-client-secret` and `--github-app-key` (see `--help`).
 
 **Options**
 - **Your own Postgres:** `--database-url postgres://…`, preferably with `sslmode=require`. The bundled database and its backups are then left out.

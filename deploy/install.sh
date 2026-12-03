@@ -42,7 +42,7 @@ Usage: install.sh [options]
   --version VERSION         Release to install, e.g. v1.0.0 (default: this script's).
   --dir PATH                Where Berth lives (default: /opt/berth).
 
-  GitHub App (asked for when missing; see the README for the App's settings):
+  An existing GitHub App (optional; by default the setup page creates one):
   --github-app-id ID
   --github-app-slug SLUG
   --github-client-id ID
@@ -108,26 +108,7 @@ fi
 docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is missing (docker compose)"
 docker info >/dev/null 2>&1 || die "can't talk to Docker; is it running, and may this user use it?"
 
-# --- answers ----------------------------------------------------------------
-
-# Read prompts from the terminal: under `curl | sh` stdin is the script.
-TTY=""
-if [ -r /dev/tty ] && [ -w /dev/tty ]; then TTY=/dev/tty; fi
-
-ask() { # ask VAR "Question" [secret]
-	[ -n "$TTY" ] || die "missing $1; pass it as an option (see --help)"
-	printf '%s: ' "$2" >"$TTY"
-	if [ "${3:-}" = secret ]; then
-		stty -echo <"$TTY" 2>/dev/null || true
-		IFS= read -r _answer <"$TTY" || true
-		stty echo <"$TTY" 2>/dev/null || true
-		printf '\n' >"$TTY"
-	else
-		IFS= read -r _answer <"$TTY" || true
-	fi
-	[ -n "$_answer" ] || die "$1 is required"
-	eval "$1=\$_answer"
-}
+# --- configuration -----------------------------------------------------------
 
 mkdir -p "$DIR"
 chmod 700 "$DIR"
@@ -163,9 +144,13 @@ elif [ -z "$(get DATABASE_URL)" ]; then
 fi
 [ -n "$(get BERTH_BUNDLED_DB)" ] || put BERTH_BUNDLED_DB 1
 
-# Admins and the GitHub App.
+# Admins (optional: the setup page names them too).
 [ -n "$ADMINS" ] && put BERTH_ADMINS "$ADMINS"
-[ -n "$(get BERTH_ADMINS)" ] || { ask ADMINS "GitHub logins of Berth's admins (comma-separated)"; put BERTH_ADMINS "$ADMINS"; }
+
+# The GitHub App. Normally Berth's setup page registers it from a manifest, so
+# nothing is needed here; passing an existing App's details skips that.
+# Guards first-run setup: only whoever holds this can register the App.
+keep BERTH_SETUP_TOKEN "$(rand_hex)"
 
 [ -n "$APP_ID" ] && put GITHUB_APP_ID "$APP_ID"
 [ -n "$APP_SLUG" ] && put GITHUB_APP_SLUG "$APP_SLUG"
@@ -175,17 +160,13 @@ if [ -n "$APP_KEY_FILE" ]; then
 	[ -r "$APP_KEY_FILE" ] || die "can't read $APP_KEY_FILE"
 	put GITHUB_APP_PRIVATE_KEY "$(base64 <"$APP_KEY_FILE" | tr -d '\n')"
 fi
-if [ -z "$(get GITHUB_APP_ID)" ]; then
-	say "Berth signs people in through a GitHub App. Create one first (README: \"GitHub App\")."
-	ask APP_ID "GitHub App ID"; put GITHUB_APP_ID "$APP_ID"
-fi
-[ -n "$(get GITHUB_APP_SLUG)" ] || { ask APP_SLUG "GitHub App slug (from its URL)"; put GITHUB_APP_SLUG "$APP_SLUG"; }
-[ -n "$(get GITHUB_CLIENT_ID)" ] || { ask CLIENT_ID "GitHub App client ID"; put GITHUB_CLIENT_ID "$CLIENT_ID"; }
-[ -n "$(get GITHUB_CLIENT_SECRET)" ] || { ask CLIENT_SECRET "GitHub App client secret" secret; put GITHUB_CLIENT_SECRET "$CLIENT_SECRET"; }
-if [ -z "$(get GITHUB_APP_PRIVATE_KEY)" ]; then
-	ask APP_KEY_FILE "Path to the GitHub App private key (.pem) on this server"
-	[ -r "$APP_KEY_FILE" ] || die "can't read $APP_KEY_FILE"
-	put GITHUB_APP_PRIVATE_KEY "$(base64 <"$APP_KEY_FILE" | tr -d '\n')"
+# All four or none: the API refuses a half-configured App.
+have=0
+for k in GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET; do
+	[ -n "$(get "$k")" ] && have=$((have + 1))
+done
+if [ "$have" -ne 0 ] && [ "$have" -ne 4 ]; then
+	die "pass all of --github-app-id, --github-app-key, --github-client-id and --github-client-secret, or none of them to use the setup page"
 fi
 
 # Domain and HTTPS. A domain given now replaces an earlier one.
@@ -285,7 +266,12 @@ done
 
 say "Berth $VERSION is running"
 printf '\n  Open:      %s\n' "$(get BERTH_PUBLIC_URL)"
-printf '  Callback:  %s/api/auth/callback   (set this on your GitHub App)\n' "$(get BERTH_PUBLIC_URL)"
+if [ -z "$(get GITHUB_APP_ID)" ]; then
+	printf '  Set up:    %s/setup?token=%s\n' "$(get BERTH_PUBLIC_URL)" "$(get BERTH_SETUP_TOKEN)"
+	printf '             Open this to create Berth'\''s GitHub App (one click on GitHub).\n'
+else
+	printf '  Callback:  %s/api/auth/callback   (set this on your GitHub App)\n' "$(get BERTH_PUBLIC_URL)"
+fi
 if [ -n "$DOMAIN" ]; then
 	printf '  DNS:       %s must point at this server; Caddy retries the certificate until it does.\n' "$DOMAIN"
 fi

@@ -70,7 +70,23 @@ func run() error {
 	accessSvc := usecase.NewAccessService(accessStore, serverStore, accessStore, deploymentStore, app)
 	authSvc := usecase.NewAuthService(oauth, ghClient, accessStore, accessStore, accessStore, keyStore, accessSvc, cfg.GitHub.Admins, logger)
 	guard := httpadapter.NewGuard(authSvc, accessSvc, logger)
-	authHandler := httpadapter.NewAuthHandler(authSvc, accessSvc, cfg.GitHub.ClientID, cfg.GitHub.AppSlug, logger)
+	// First-run setup registers the GitHub App when the environment doesn't
+	// name one, and on later starts loads what it saved.
+	setupToken := cfg.SetupToken
+	if setupToken == "" && !cfg.GitHubFromEnv() {
+		if setupToken, err = usecase.NewSetupToken(); err != nil {
+			return fmt.Errorf("setup token: %w", err)
+		}
+	}
+	setupSvc := usecase.NewSetupService(app, oauth, github.NewManifestConverter(), keyStore, authSvc, setupToken, logger)
+	if err := setupSvc.Load(); err != nil {
+		return fmt.Errorf("load setup: %w", err)
+	}
+	if !setupSvc.Configured() {
+		logger.Warn("Berth isn't set up yet: open /setup?token=" + setupToken + " on Berth's address to register its GitHub App")
+	}
+	setupHandler := httpadapter.NewSetupHandler(setupSvc, logger)
+	authHandler := httpadapter.NewAuthHandler(authSvc, accessSvc, httpadapter.AppInfo{ClientID: oauth.ClientID, Slug: app.Slug, Configured: setupSvc.Configured}, logger)
 	adminHandler := httpadapter.NewAdminHandler(accessSvc, authSvc, app, logger)
 
 	// Repo reads: the person's repo list uses their own token; reads inside one
@@ -152,7 +168,7 @@ func run() error {
 	aiCommandSvc := usecase.NewAICommandService(aiClient)
 	terminalHandler := httpadapter.NewTerminalHandler(serverExecSvc, aiCommandSvc, logger)
 
-	router := httpadapter.NewRouter(guard, authHandler, adminHandler, githubHandler, serversHandler, deployHandler, monitorHandler, secretsHandler, releaseHandler, terminalHandler)
+	router := httpadapter.NewRouter(guard, authHandler, setupHandler, adminHandler, githubHandler, serversHandler, deployHandler, monitorHandler, secretsHandler, releaseHandler, terminalHandler)
 	srv := httpadapter.NewServer(cfg, router)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -36,23 +36,55 @@ type App struct {
 }
 
 var (
-	_ usecase.RepoTokens         = (*App)(nil)
-	_ usecase.InstallationLister = (*App)(nil)
-	_ usecase.HomeAccount        = (*App)(nil)
+	_ usecase.RepoTokens          = (*App)(nil)
+	_ usecase.InstallationLister  = (*App)(nil)
+	_ usecase.HomeAccount         = (*App)(nil)
+	_ usecase.GitHubAppConfigurer = (*App)(nil)
 )
 
 // NewApp builds the App from its numeric id, slug and PEM private key. The key
 // may be given as PEM text (with real or escaped "\n" newlines) or as base64 of
-// the PEM, which is easier to carry in an env var.
+// the PEM, which is easier to carry in an env var. With no id and no key it
+// returns an App that isn't configured yet: Berth's first-run setup creates the
+// GitHub App and calls Configure.
 func NewApp(id int64, slug, privateKey string) (*App, error) {
+	a := &App{installs: map[string]int64{}, tokens: map[int64]usecase.Token{}}
+	if id == 0 && privateKey == "" {
+		return a, nil
+	}
+	if err := a.Configure(id, slug, privateKey); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// ErrAppNotConfigured is returned by App calls made before setup.
+var ErrAppNotConfigured = errors.New("the GitHub App isn't set up yet; finish Berth's setup")
+
+// Configure points the App at a GitHub App, replacing any earlier one and
+// forgetting what was cached for it. Safe while requests are in flight.
+func (a *App) Configure(id int64, slug, privateKey string) error {
 	if id == 0 || privateKey == "" {
-		return nil, errors.New("GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are required")
+		return errors.New("GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are required")
 	}
 	key, err := parseKey(privateKey)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &App{id: id, slug: slug, key: key, installs: map[string]int64{}, tokens: map[int64]usecase.Token{}}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.id, a.slug, a.key = id, slug, key
+	a.owner = ""
+	a.installs = map[string]int64{}
+	a.tokens = map[int64]usecase.Token{}
+	return nil
+}
+
+// Configured reports whether the App has credentials.
+func (a *App) Configured() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.key != nil
 }
 
 func parseKey(raw string) (*rsa.PrivateKey, error) {
@@ -112,24 +144,34 @@ func (a *App) Owner(ctx context.Context) (string, error) {
 }
 
 // Slug is the App's URL name, used for its public install link.
-func (a *App) Slug() string { return a.slug }
+func (a *App) Slug() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.slug
+}
 
 // jwt signs the short-lived RS256 token that authenticates as the App itself.
 // iat is backdated a minute to tolerate clock drift, as GitHub recommends.
 func (a *App) jwt(now time.Time) (string, error) {
+	a.mu.Lock()
+	id, key := a.id, a.key
+	a.mu.Unlock()
+	if key == nil {
+		return "", ErrAppNotConfigured
+	}
 	enc := base64.RawURLEncoding
 	header := enc.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 	claims, err := json.Marshal(map[string]any{
 		"iat": now.Add(-time.Minute).Unix(),
 		"exp": now.Add(9 * time.Minute).Unix(),
-		"iss": a.id,
+		"iss": id,
 	})
 	if err != nil {
 		return "", err
 	}
 	signing := header + "." + enc.EncodeToString(claims)
 	sum := sha256.Sum256([]byte(signing))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, a.key, crypto.SHA256, sum[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 	if err != nil {
 		return "", fmt.Errorf("sign app jwt: %w", err)
 	}

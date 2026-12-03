@@ -10,26 +10,35 @@ import (
 
 // AuthHandler serves sign-in, the current user, and the deploy-target lookup.
 type AuthHandler struct {
-	auth     *usecase.AuthService
-	access   *usecase.AccessService
-	clientID string
-	appSlug  string
-	log      *slog.Logger
+	auth   *usecase.AuthService
+	access *usecase.AccessService
+	app    AppInfo
+	log    *slog.Logger
 }
 
-// NewAuthHandler builds the auth endpoints. clientID and appSlug are public:
+// AppInfo is the public side of the GitHub App, read on every request because
+// first-run setup can configure it after start-up.
+type AppInfo struct {
+	ClientID   func() string
+	Slug       func() string
+	Configured func() bool
+}
+
+// NewAuthHandler builds the auth endpoints. The client id and slug are public:
 // the web app needs them to start sign-in and to link to the App's install page.
-func NewAuthHandler(auth *usecase.AuthService, access *usecase.AccessService, clientID, appSlug string, log *slog.Logger) *AuthHandler {
-	return &AuthHandler{auth: auth, access: access, clientID: clientID, appSlug: appSlug, log: log}
+func NewAuthHandler(auth *usecase.AuthService, access *usecase.AccessService, app AppInfo, log *slog.Logger) *AuthHandler {
+	return &AuthHandler{auth: auth, access: access, app: app, log: log}
 }
 
-// Config returns the public sign-in settings.
+// Config returns the public sign-in settings, and whether setup is still due.
 func (h *AuthHandler) Config(w nethttp.ResponseWriter, _ *nethttp.Request) {
-	install := ""
-	if h.appSlug != "" {
-		install = "https://github.com/apps/" + h.appSlug + "/installations/new"
+	slug, install := h.app.Slug(), ""
+	if slug != "" {
+		install = "https://github.com/apps/" + slug + "/installations/new"
 	}
-	writeJSONTo(w, h.log, nethttp.StatusOK, map[string]string{"clientId": h.clientID, "appSlug": h.appSlug, "installUrl": install})
+	writeJSONTo(w, h.log, nethttp.StatusOK, map[string]any{
+		"clientId": h.app.ClientID(), "appSlug": slug, "installUrl": install, "configured": h.app.Configured(),
+	})
 }
 
 // Login completes GitHub sign-in and returns a session for the web app to keep

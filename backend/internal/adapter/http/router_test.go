@@ -15,9 +15,13 @@ import (
 
 // publicRoutes are the only routes reachable without a session.
 var publicRoutes = map[string]bool{
-	"GET /healthz":          true,
-	"GET /api/auth/config":  true,
-	"POST /api/auth/github": true,
+	"GET /healthz":         true,
+	"GET /api/auth/config": true,
+	// First-run setup: guarded by the setup token, and refused once set up.
+	"GET /api/setup/status":    true,
+	"POST /api/setup/start":    true,
+	"POST /api/setup/complete": true,
+	"POST /api/auth/github":    true,
 }
 
 var routeLine = regexp.MustCompile(`mux\.HandleFunc\("([A-Z]+) ([^"]+)", (.+)\)$`)
@@ -61,7 +65,7 @@ func TestRouter_NonPublicRoutesRequireASession(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	auth := usecase.NewAuthService(nil, nil, nil, nil, nil, nil, nil, nil, log)
 	g := NewGuard(auth, nil, log)
-	mux := NewRouter(g, &AuthHandler{log: log}, nil, nil, nil, nil, nil, nil, nil, nil)
+	mux := NewRouter(g, &AuthHandler{log: log}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	param := regexp.MustCompile(`\{[^}]+\}`)
 	for _, r := range routes(t) {

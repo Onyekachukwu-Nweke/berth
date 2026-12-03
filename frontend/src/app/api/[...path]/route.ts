@@ -7,7 +7,8 @@ import { backendFetch } from "@/lib/backend";
 //
 // Sign-in endpoints are never proxied: the code exchange must only happen in
 // the callback route, so a session token never reaches browser JavaScript.
-const BLOCKED = new Set(["auth/github", "auth/logout"]);
+// Likewise setup's code exchange happens only in /setup/github/callback.
+const BLOCKED = new Set(["auth/github", "auth/logout", "setup/complete"]);
 
 async function forward(request: Request, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;

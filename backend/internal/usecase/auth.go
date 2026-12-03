@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -85,6 +86,7 @@ type AuthService struct {
 	access     RepoAccessWriter
 	vault      SecretVault
 	gate       RepoGate
+	adminsMu   sync.RWMutex
 	admins     map[string]bool
 	log        *slog.Logger
 	now        func() time.Time
@@ -103,7 +105,25 @@ func NewAuthService(authorizer UserAuthorizer, directory UserDirectory, users Us
 	return &AuthService{authorizer: authorizer, directory: directory, users: users, sessions: sessions, access: access, vault: vault, gate: gate, admins: set, log: log, now: time.Now}
 }
 
-func (s *AuthService) isAdmin(login string) bool { return s.admins[strings.ToLower(login)] }
+func (s *AuthService) isAdmin(login string) bool {
+	s.adminsMu.RLock()
+	defer s.adminsMu.RUnlock()
+	return s.admins[strings.ToLower(login)]
+}
+
+var _ AdminGranter = (*AuthService)(nil)
+
+// GrantAdmins makes logins admins in addition to BERTH_ADMINS (first-run setup
+// names them). Takes effect on each person's next request.
+func (s *AuthService) GrantAdmins(logins []string) {
+	s.adminsMu.Lock()
+	defer s.adminsMu.Unlock()
+	for _, l := range logins {
+		if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
+			s.admins[l] = true
+		}
+	}
+}
 
 func userTokenKey(userID int64) string { return fmt.Sprintf("user/%d/github-token", userID) }
 

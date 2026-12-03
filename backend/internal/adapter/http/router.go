@@ -18,7 +18,7 @@ import (
 //	g.Server        the server targets or runs one of the person's repos
 //	g.Deploy        write access + client isolation + the environment's rule
 //	g.Admin         admins (BERTH_ADMINS)
-func NewRouter(g *Guard, au *AuthHandler, ad *AdminHandler, gh *GitHubHandler, sv *ServersHandler, dep *DeployHandler, mon *MonitorHandler, sec *SecretsHandler, rel *ReleaseHandler, term *TerminalHandler) *nethttp.ServeMux {
+func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh *GitHubHandler, sv *ServersHandler, dep *DeployHandler, mon *MonitorHandler, sec *SecretsHandler, rel *ReleaseHandler, term *TerminalHandler) *nethttp.ServeMux {
 	read, write := usecase.PermRead, usecase.PermWrite
 	mux := nethttp.NewServeMux()
 
@@ -26,6 +26,11 @@ func NewRouter(g *Guard, au *AuthHandler, ad *AdminHandler, gh *GitHubHandler, s
 	mux.HandleFunc("GET /healthz", func(w nethttp.ResponseWriter, _ *nethttp.Request) { w.WriteHeader(nethttp.StatusNoContent) })
 	mux.HandleFunc("GET /api/auth/config", au.Config)
 	mux.HandleFunc("POST /api/auth/github", au.Login)
+
+	// First-run setup. Guarded by the setup token and refused once set up.
+	mux.HandleFunc("GET /api/setup/status", su.Status)
+	mux.HandleFunc("POST /api/setup/start", su.Start)
+	mux.HandleFunc("POST /api/setup/complete", su.Complete)
 
 	// Session.
 	mux.HandleFunc("GET /api/auth/me", g.User(au.Me))

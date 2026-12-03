@@ -38,12 +38,15 @@ services:
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
       BERTH_MASTER_KEY: ${BERTH_MASTER_KEY:?run install.sh to generate BERTH_MASTER_KEY}
       BERTH_HTTP_ADDR: ":7778"
-      BERTH_ADMINS: ${BERTH_ADMINS:?set BERTH_ADMINS}
-      GITHUB_APP_ID: ${GITHUB_APP_ID:?set GITHUB_APP_ID}
+      BERTH_ADMINS: ${BERTH_ADMINS:-}
+      # First-run setup registers the GitHub App and needs this token. Set
+      # the GITHUB_* values instead only to use an App you created yourself.
+      BERTH_SETUP_TOKEN: ${BERTH_SETUP_TOKEN:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
-      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:?set GITHUB_APP_PRIVATE_KEY}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:?set GITHUB_CLIENT_ID}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:?set GITHUB_CLIENT_SECRET}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       BERTH_AI_MODEL: ${BERTH_AI_MODEL:-}
     # Not published: only the web app reaches it, over the compose network.
@@ -57,7 +60,6 @@ services:
       BERTH_BACKEND: http://api:7778
       # The URL people open Berth at; OAuth redirects are built from it.
       BERTH_PUBLIC_URL: ${BERTH_PUBLIC_URL:?set BERTH_PUBLIC_URL}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
     ports:
       # Behind Caddy this is bound to 127.0.0.1 (Caddy reaches web over the
       # compose network); without a domain it is open on the server's IP.

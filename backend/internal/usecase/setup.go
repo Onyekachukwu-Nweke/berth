@@ -110,7 +110,8 @@ func (s *SetupService) Load() error {
 	}
 	blob, err := s.vault.LoadSecret(setupAppKey)
 	if err != nil || blob == "" {
-		return nil // not set up yet
+		s.log.Debug("no saved GitHub App; setup is due", "err", err)
+		return nil
 	}
 	var creds AppCredentials
 	if err := json.Unmarshal([]byte(blob), &creds); err != nil {
@@ -225,7 +226,8 @@ func (s *SetupService) Complete(ctx context.Context, code, state string) (SetupD
 	if err != nil {
 		return SetupDone{}, err
 	}
-	blob, err := json.Marshal(creds)
+	// Marshalled only to be sealed in the vault; never logged or returned.
+	blob, err := json.Marshal(creds) //nolint:gosec // G117: sealed under BERTH_MASTER_KEY
 	if err != nil {
 		return SetupDone{}, err
 	}

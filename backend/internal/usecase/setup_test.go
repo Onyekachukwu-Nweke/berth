@@ -114,16 +114,20 @@ func TestSetupStart_BuildsTheManifestForm(t *testing.T) {
 	if m["redirect_url"] != "https://berth.example.com/setup/github/callback" || m["public"] != true || m["name"] != "Berth Acme" {
 		t.Errorf("manifest = %v", m)
 	}
-	if cb := m["callback_urls"].([]any); len(cb) != 1 || cb[0] != "https://berth.example.com/api/auth/callback" {
+	cb, ok := m["callback_urls"].([]any)
+	if !ok || len(cb) != 1 || cb[0] != "https://berth.example.com/api/auth/callback" {
 		t.Errorf("callback_urls = %v", cb)
 	}
-	perms := m["default_permissions"].(map[string]any)
+	perms, ok := m["default_permissions"].(map[string]any)
+	if !ok {
+		t.Fatalf("default_permissions = %v", m["default_permissions"])
+	}
 	for k, want := range map[string]string{"administration": "write", "contents": "write", "secrets": "write", "environments": "write", "workflows": "write", "actions": "read", "metadata": "read"} {
 		if perms[k] != want {
 			t.Errorf("permission %s = %v, want %s", k, perms[k], want)
 		}
 	}
-	if hook := m["hook_attributes"].(map[string]any); hook["active"] != false {
+	if hook, ok := m["hook_attributes"].(map[string]any); !ok || hook["active"] != false {
 		t.Errorf("webhook should be off: %v", hook)
 	}
 

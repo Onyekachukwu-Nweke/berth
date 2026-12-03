@@ -35,7 +35,7 @@ export default async function SetupPage({
         )}
         {error && (
           <p role="alert" className="mt-5 rounded-md border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">
-            {error} Open the setup link from the installer again to retry.
+            {`${error} Open the setup link from the installer again to retry.`}
           </p>
         )}
         {token ? (

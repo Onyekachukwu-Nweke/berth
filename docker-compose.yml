@@ -1,4 +1,7 @@
-# Berth, hosted. One Postgres, the Go API on a private network, and the web
+# Berth built from source (for contributors). To install a release on a
+# server, use deploy/install.sh instead (see the README).
+#
+# One Postgres, the Go API on a private network, and the web
 # app as the only thing published. Put your TLS reverse proxy (Caddy, nginx,
 # a load balancer) in front of port 4321.
 #

@@ -69,14 +69,40 @@ This starts a local Postgres (`make db`), the backend and the frontend. Then ope
 
 ## Hosting Berth on a server
 
-The hosted stack is Postgres, the Go API (private, never published) and the web app:
+Install Berth on its own server with one command. Nothing is cloned or built there: it runs the released images behind [Caddy](https://caddyserver.com), which gets and renews the HTTPS certificate for your domain.
+
+**Before you start**
+
+1. **A server for Berth only.** 2 vCPU and 2–4 GB of RAM (Ubuntu or Debian) is enough. Keep it apart from the servers Berth deploys to: Caddy needs ports 80 and 443, and this machine will hold SSH keys to all the others.
+2. **A domain** such as `deploy.example.com`, with a DNS A record pointing at the server, and ports 80 and 443 open.
+3. **A GitHub App**, owned by your organization (when there are no "deploy from" rules, developers deploy from the App owner's repos). Create it with the settings in `.env.example`, set its callback URL to `https://deploy.example.com/api/auth/callback`, make it **public**, install it on the organization, and download its private key to the server.
+
+**Install**
 
 ```bash
-cp .env.example .env   # set POSTGRES_PASSWORD, BERTH_MASTER_KEY, BERTH_PUBLIC_URL, the GitHub App, BERTH_ADMINS
-docker compose up -d --build
+curl -fsSL https://github.com/Onyekachukwu-Nweke/berth/releases/latest/download/install.sh \
+  | sudo sh -s -- --domain deploy.example.com --email ops@example.com --admins your-github-login
 ```
 
-Put a TLS reverse proxy in front of port `4321` and point `BERTH_PUBLIC_URL` at it; the GitHub App's callback URL is `$BERTH_PUBLIC_URL/api/auth/callback`. Back up `BERTH_MASTER_KEY` and the `pgdata` volume together: one is useless without the other.
+The installer:
+- installs Docker if it's missing;
+- asks for the GitHub App's ID, slug, client ID, client secret and private-key path, unless you pass them as options (`--help` lists them);
+- generates `BERTH_MASTER_KEY` and the database password into `/opt/berth/.env`, readable only by root;
+- starts Postgres, the API, the web app and Caddy, and waits until Berth answers;
+- schedules a nightly database backup to `/opt/berth/backups`, keeping 14 days.
+
+Then open `https://deploy.example.com`. Caddy keeps retrying the certificate until DNS points at the server.
+
+**Options**
+- **Your own Postgres:** `--database-url postgres://…`, preferably with `sslmode=require`. The bundled database and its backups are then left out.
+- **No domain yet:** leave out `--domain` and Berth runs on `http://<server-ip>:4321`. Run the installer again with `--domain` later.
+- **A specific release:** `--version v1.0.0`.
+
+**Upgrade** by running the same command again. It pulls the new images and restarts Berth, and database migrations run on start. It never replaces secrets already in `.env`.
+
+**Back up `BERTH_MASTER_KEY` off the server**, for example in your password manager. It encrypts the servers' SSH keys in the database, so without it neither Berth nor its backups can reach your servers.
+
+To build from source instead, `docker compose up -d --build` in a clone uses the repo's `docker-compose.yml`; put your own TLS proxy in front of port `4321`.
 
 ## Who can do what
 

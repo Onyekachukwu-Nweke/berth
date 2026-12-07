@@ -86,7 +86,7 @@ func run() error {
 		logger.Warn("Berth isn't set up yet: open /setup?token=" + setupToken + " on Berth's address to register its GitHub App")
 	}
 	setupHandler := httpadapter.NewSetupHandler(setupSvc, logger)
-	authHandler := httpadapter.NewAuthHandler(authSvc, accessSvc, httpadapter.AppInfo{ClientID: oauth.ClientID, Slug: app.Slug, Configured: setupSvc.Configured}, logger)
+	authHandler := httpadapter.NewAuthHandler(authSvc, accessSvc, httpadapter.AppInfo{ClientID: oauth.ClientID, Slug: app.Slug, Configured: setupSvc.Configured}, usecase.NewTargetResolver(accessSvc, app, ghClient, logger), logger)
 	adminHandler := httpadapter.NewAdminHandler(accessSvc, authSvc, app, logger)
 
 	// Repo reads: the person's repo list uses their own token; reads inside one

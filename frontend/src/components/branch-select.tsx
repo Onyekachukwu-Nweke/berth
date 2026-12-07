@@ -12,11 +12,18 @@ export function BranchSelect({
   defaultBranch,
   value,
   onChange,
+  preferred,
+  onSuggest,
 }: {
   repo: string; // owner/name
   defaultBranch: string;
   value: string; // the picked branch, or "" for the default
-  onChange: (branch: string) => void;
+  onChange: (branch: string) => void; // a choice the person made
+  // Branches the chosen environment usually deploys from, best first. The
+  // first one the repo has is offered through onSuggest; the parent ignores it
+  // once the person has picked a branch themselves.
+  preferred?: string[];
+  onSuggest?: (branch: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
@@ -40,6 +47,17 @@ export function BranchSelect({
     const rest = fetched.filter((b) => b !== defaultBranch).sort((a, b) => a.localeCompare(b));
     return defaultBranch ? [defaultBranch, ...rest] : rest;
   }, [state, repo, defaultBranch]);
+  // Suggest the environment's usual branch once the branches are known.
+  const preferredKey = (preferred ?? []).join("\n");
+  useEffect(() => {
+    if (loading || !onSuggest || !preferredKey) return;
+    const have = new Set(branches);
+    const match = preferredKey.split("\n").find((b) => have.has(b));
+    onSuggest(!match || match === defaultBranch ? "" : match);
+    // onSuggest is a setter from the parent; branches/defaultBranch follow repo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, preferredKey, branches]);
+
   const q = filter.trim().toLowerCase();
   const shown = q ? branches.filter((b) => b.toLowerCase().includes(q)) : branches;
   const current = value || defaultBranch;

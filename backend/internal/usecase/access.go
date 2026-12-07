@@ -149,19 +149,22 @@ type Target struct {
 	ServerID    string `json:"serverId"`
 	// Source is "repo" for a repo override, "client" for the client's rule.
 	Source string `json:"source"`
+	// Rule is the admin rule's own name when the repo spells the environment
+	// differently (the repo's "prod" deploying under the "production" rule).
+	Rule string `json:"rule,omitempty"`
 }
 
 // TargetFor resolves where owner/repo's environment deploys: a repo override
 // wins over the client's rule. ok is false when nothing is configured.
 func (p Policy) TargetFor(owner, repo, environment string) (Target, bool) {
 	for _, r := range p.RepoRules {
-		if strings.EqualFold(r.Owner, owner) && strings.EqualFold(r.Repo, repo) && strings.EqualFold(r.Environment, environment) {
+		if strings.EqualFold(r.Owner, owner) && strings.EqualFold(r.Repo, repo) && SameEnvironment(r.Environment, environment) {
 			return Target{Environment: r.Environment, ServerID: r.ServerID, Source: "repo"}, true
 		}
 	}
 	client := p.ClientFor(owner, repo)
 	for _, r := range p.EnvRules {
-		if r.ClientID == client && strings.EqualFold(r.Environment, environment) {
+		if r.ClientID == client && SameEnvironment(r.Environment, environment) {
 			return Target{Environment: r.Environment, ServerID: r.ServerID, Source: "client"}, true
 		}
 	}
@@ -174,7 +177,7 @@ func (p Policy) TargetsFor(owner, repo string) []Target {
 	byEnv := map[string]Target{}
 	var order []string
 	add := func(t Target) {
-		key := strings.ToLower(t.Environment)
+		key := CanonicalEnvironment(t.Environment) // a repo's "prod" overrides its client's "production"
 		if _, seen := byEnv[key]; !seen {
 			order = append(order, key)
 		}
@@ -376,6 +379,8 @@ type TargetsView struct {
 	ClientName string   `json:"clientName"`
 	Permission string   `json:"permission"`
 	Targets    []Target `json:"targets"`
+	// Unassigned are the repo's GitHub environments no rule gives a server.
+	Unassigned []string `json:"unassigned"`
 }
 
 // Targets resolves owner/repo's configured environments for u.
@@ -569,6 +574,15 @@ func (a *AccessService) SaveEnvRule(r EnvRule) error {
 	if err := a.checkPlacement(r.ClientID, r.ServerID); err != nil {
 		return err
 	}
+	p, err := a.policy.Policy()
+	if err != nil {
+		return err
+	}
+	for _, e := range p.EnvRules {
+		if e.ClientID == r.ClientID && SameEnvironment(e.Environment, r.Environment) && !strings.EqualFold(e.Environment, r.Environment) {
+			return forbidden("%q is the same environment as %q, which this client already has; change that one instead", r.Environment, e.Environment)
+		}
+	}
 	return a.policy.SaveEnvRule(r)
 }
 
@@ -589,6 +603,11 @@ func (a *AccessService) SaveRepoRule(r RepoRule) error {
 	}
 	if err := a.checkPlacement(p.ClientFor(r.Owner, r.Repo), r.ServerID); err != nil {
 		return err
+	}
+	for _, e := range p.RepoRules {
+		if strings.EqualFold(e.Owner, r.Owner) && strings.EqualFold(e.Repo, r.Repo) && SameEnvironment(e.Environment, r.Environment) && !strings.EqualFold(e.Environment, r.Environment) {
+			return forbidden("%q is the same environment as %q, which %s/%s already overrides; change that one instead", r.Environment, e.Environment, r.Owner, r.Repo)
+		}
 	}
 	return a.policy.SaveRepoRule(r)
 }

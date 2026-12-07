@@ -126,11 +126,7 @@ func (h Hook) RequiresConfirmation(environment string) bool {
 // default. Anything unrecognised is treated as non-production, so the gate is
 // never applied by surprise to a staging-like environment.
 func isProductionEnvironment(environment string) bool {
-	switch strings.ToLower(strings.TrimSpace(environment)) {
-	case "production", "prod":
-		return true
-	}
-	return false
+	return CanonicalEnvironment(environment) == "production" // prod, prd, live too
 }
 
 // ValidateHooks checks a hook set can actually run, and returns it in canonical

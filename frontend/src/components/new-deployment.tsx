@@ -21,6 +21,8 @@ import { OwnerDropdown } from "@/components/owner-dropdown";
 import { ServerOptions } from "@/components/server-options";
 import { ServerDomains, type DomainFormValue } from "@/components/server-domains";
 import { TargetSelect, type Pick } from "@/components/target-select";
+import { BranchSelect } from "@/components/branch-select";
+import { suggestedBranches } from "@/lib/environments";
 import { StreamLog } from "@/components/stream-log";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Source } from "@/lib/data";
@@ -59,6 +61,10 @@ export function NewDeployment({
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<string | null>(null);
+  // The branch to deploy; "" means the repo's default branch. Until the person
+  // picks one, it follows the chosen environment (production -> main, ...).
+  const [branch, setBranch] = useState("");
+  const [branchPicked, setBranchPicked] = useState(false);
   const [server, setServer] = useState<string | null>(null);
   // Where the picked source deploys: an environment (its server follows from
   // the access rules) or, for admins, any ready server.
@@ -331,9 +337,10 @@ export function NewDeployment({
     () => sources.find((s) => `${s.owner}/${s.name}` === source)?.branch ?? "",
     [sources, source],
   );
+  const deployBranch = branch || pickedBranch;
   const configureHref =
     ready && pick
-      ? `/configure?repo=${encodeURIComponent(source as string)}&branch=${encodeURIComponent(pickedBranch)}&server=${encodeURIComponent(pick.serverId)}${
+      ? `/configure?repo=${encodeURIComponent(source as string)}&branch=${encodeURIComponent(deployBranch)}&server=${encodeURIComponent(pick.serverId)}${
           pick.environment ? `&environment=${encodeURIComponent(pick.environment)}` : ""
         }`
       : "#";
@@ -496,6 +503,8 @@ export function NewDeployment({
                     onClick={() => {
                       setSource(full);
                       setPick(null);
+                      setBranch("");
+                      setBranchPicked(false);
                     }}
                     className={`flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] transition-colors ${
                       active
@@ -689,6 +698,20 @@ export function NewDeployment({
             <span className="truncate">{source}</span>
           </span>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-center">
+            <BranchSelect
+              key={`branch:${source}`}
+              repo={source}
+              defaultBranch={pickedBranch}
+              value={branch}
+              onChange={(b) => {
+                setBranch(b);
+                setBranchPicked(true);
+              }}
+              preferred={pick?.environment ? suggestedBranches(pick.environment) : undefined}
+              onSuggest={(b) => {
+                if (!branchPicked) setBranch(b);
+              }}
+            />
             <TargetSelect key={source} repo={source} servers={serverList} isAdmin={isAdmin} value={pick} onChange={setPick} />
             <Link
               href={configureHref}

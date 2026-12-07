@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { formatDay } from "@/lib/dates";
+import { sameEnvironment } from "@/lib/environments";
 
 type Client = { id: string; name: string };
 type RepoLink = { owner: string; repo: string; clientId: string };
@@ -86,6 +87,8 @@ export function AdminView({ initial }: { initial: AdminData }) {
   const [newLink, setNewLink] = useState({ owner: "", repo: "*", clientId: "" });
   const [newRule, setNewRule] = useState({ clientId: "", environment: "", serverId: "" });
   const [newOverride, setNewOverride] = useState({ owner: "", repo: "", environment: "", serverId: "" });
+  // Per-server "add environment" box on the servers card.
+  const [serverEnv, setServerEnv] = useState<Record<string, string>>({});
   const [newSource, setNewSource] = useState({ account: "", pattern: "" });
 
   // A rule may only point at a shared server or one the client owns.
@@ -221,25 +224,97 @@ export function AdminView({ initial }: { initial: AdminData }) {
         </form>
       </Card>
 
-      <Card title="servers" hint="shared servers take any client's code (e.g. your dev box). a client's own server takes only theirs.">
+      <Card
+        title="servers"
+        hint="shared servers take any client's code (e.g. your dev box). a client's own server takes only theirs. give each server the environment(s) developers deploy to on it."
+      >
         <ul className="divide-y divide-line text-[13px]">
-          {servers.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center gap-3 py-2">
-              <span className="text-cream">{s.name}</span>
-              <span className="text-faint">{s.ip}</span>
-              <select
-                className={`${input} ml-auto`}
-                value={s.clientId || "agency"}
-                disabled={busy}
-                onChange={(e) => call("PUT", `/api/admin/servers/${s.id}/client`, { clientId: e.target.value === "agency" ? "" : e.target.value })}
-              >
-                <option value="agency">agency (shared)</option>
-                {policy.clients.filter((c) => c.id !== "agency").map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}&apos;s own</option>
-                ))}
-              </select>
-            </li>
-          ))}
+          {servers.map((s) => {
+            // The environments that deploy here. A shared server's environment
+            // is the agency's (every project not linked to a client); a client's
+            // server takes that client's environments.
+            const owner = s.clientId || "agency";
+            const envs = policy.envRules.filter((r) => r.serverId === s.id);
+            const draft = serverEnv[s.id] ?? "";
+            return (
+              <li key={s.id} className="py-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-cream">{s.name}</span>
+                  <span className="text-faint">{s.ip}</span>
+                  <select
+                    className={`${input} ml-auto`}
+                    value={owner}
+                    disabled={busy}
+                    onChange={(e) => call("PUT", `/api/admin/servers/${s.id}/client`, { clientId: e.target.value === "agency" ? "" : e.target.value })}
+                  >
+                    <option value="agency">agency (shared)</option>
+                    {policy.clients.filter((c) => c.id !== "agency").map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}&apos;s own</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  {envs.length === 0 ? (
+                    <span className="text-[12px] text-warn">
+                      no environment uses this server yet, so developers can&apos;t deploy to it. add one:
+                    </span>
+                  ) : (
+                    envs.map((r) => (
+                      <span key={`${r.clientId}/${r.environment}`} className="flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[12px]">
+                        <span className="text-cream">{r.environment}</span>
+                        <span className="text-faint">
+                          · {r.clientId === "agency" ? "agency projects" : clientName(r.clientId)}
+                        </span>
+                        <button
+                          className="text-muted hover:text-err"
+                          disabled={busy}
+                          title={`stop deploying ${clientName(r.clientId)} ${r.environment} here`}
+                          onClick={() => call("DELETE", `/api/admin/clients/${r.clientId}/environments/${encodeURIComponent(r.environment)}`)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))
+                  )}
+                  <form
+                    className="flex items-center gap-2"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const env = draft.trim();
+                      if (!env) return;
+                      // One server per environment per client: adding it here
+                      // moves it off wherever it deploys now.
+                      // "dev" and "development" are one environment: move the
+                      // existing one rather than adding a second spelling.
+                      const existing = policy.envRules.find((r) => r.clientId === owner && sameEnvironment(r.environment, env));
+                      if (existing?.serverId === s.id) {
+                        setServerEnv({ ...serverEnv, [s.id]: "" });
+                        return;
+                      }
+                      if (
+                        existing &&
+                        !confirm(`${clientName(owner)}'s "${existing.environment}" deploys to ${serverName(existing.serverId)} now. move it to ${s.name}?`)
+                      )
+                        return;
+                      const name = existing?.environment ?? env;
+                      if (await call("PUT", `/api/admin/clients/${owner}/environments/${encodeURIComponent(name)}`, { serverId: s.id }))
+                        setServerEnv({ ...serverEnv, [s.id]: "" });
+                    }}
+                  >
+                    <input
+                      className={`${input} w-44`}
+                      placeholder={envs.length === 0 ? "e.g. development" : "another environment"}
+                      value={draft}
+                      onChange={(e) => setServerEnv({ ...serverEnv, [s.id]: e.target.value })}
+                    />
+                    <button className={button} disabled={busy || !draft.trim()}>
+                      add
+                    </button>
+                  </form>
+                </div>
+              </li>
+            );
+          })}
           {servers.length === 0 && <li className="py-2 text-muted">no servers yet. add one from the deploy page.</li>}
         </ul>
       </Card>

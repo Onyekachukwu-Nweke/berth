@@ -7,7 +7,7 @@ import (
 
 func TestCanonicalEnvironment(t *testing.T) {
 	for in, want := range map[string]string{
-		"production": "production", "Prod": "production", "prd": "production", " LIVE ": "production",
+		"production": "production", "Prod": "production", "prd": "production", "LIVE": "production",
 		"staging": "staging", "stage": "staging", "STG": "staging",
 		"development": "development", "dev": "development", "develop": "development",
 		// main is a branch, not an alias: it must never resolve to production.
@@ -16,6 +16,9 @@ func TestCanonicalEnvironment(t *testing.T) {
 		if got := CanonicalEnvironment(in); got != want {
 			t.Errorf("CanonicalEnvironment(%q) = %q, want %q", in, got, want)
 		}
+	}
+	if got := CanonicalEnvironment("  live  "); got != "production" {
+		t.Errorf("surrounding spaces aren't trimmed: %q", got)
 	}
 	if !SameEnvironment("prod", "Production") || SameEnvironment("prod", "staging") || SameEnvironment("main", "production") {
 		t.Error("SameEnvironment disagrees with the alias table")

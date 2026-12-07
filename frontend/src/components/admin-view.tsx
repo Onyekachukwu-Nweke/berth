@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { formatDay } from "@/lib/dates";
+import { sameEnvironment } from "@/lib/environments";
 
 type Client = { id: string; name: string };
 type RepoLink = { owner: string; repo: string; clientId: string };
@@ -283,15 +284,20 @@ export function AdminView({ initial }: { initial: AdminData }) {
                       if (!env) return;
                       // One server per environment per client: adding it here
                       // moves it off wherever it deploys now.
-                      const existing = policy.envRules.find(
-                        (r) => r.clientId === owner && r.environment.toLowerCase() === env.toLowerCase() && r.serverId !== s.id,
-                      );
+                      // "dev" and "development" are one environment: move the
+                      // existing one rather than adding a second spelling.
+                      const existing = policy.envRules.find((r) => r.clientId === owner && sameEnvironment(r.environment, env));
+                      if (existing?.serverId === s.id) {
+                        setServerEnv({ ...serverEnv, [s.id]: "" });
+                        return;
+                      }
                       if (
                         existing &&
-                        !confirm(`${clientName(owner)}'s "${env}" deploys to ${serverName(existing.serverId)} now. move it to ${s.name}?`)
+                        !confirm(`${clientName(owner)}'s "${existing.environment}" deploys to ${serverName(existing.serverId)} now. move it to ${s.name}?`)
                       )
                         return;
-                      if (await call("PUT", `/api/admin/clients/${owner}/environments/${encodeURIComponent(env)}`, { serverId: s.id }))
+                      const name = existing?.environment ?? env;
+                      if (await call("PUT", `/api/admin/clients/${owner}/environments/${encodeURIComponent(name)}`, { serverId: s.id }))
                         setServerEnv({ ...serverEnv, [s.id]: "" });
                     }}
                   >

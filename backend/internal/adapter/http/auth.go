@@ -10,10 +10,11 @@ import (
 
 // AuthHandler serves sign-in, the current user, and the deploy-target lookup.
 type AuthHandler struct {
-	auth   *usecase.AuthService
-	access *usecase.AccessService
-	app    AppInfo
-	log    *slog.Logger
+	auth    *usecase.AuthService
+	access  *usecase.AccessService
+	app     AppInfo
+	targets *usecase.TargetResolver
+	log     *slog.Logger
 }
 
 // AppInfo is the public side of the GitHub App, read on every request because
@@ -26,8 +27,8 @@ type AppInfo struct {
 
 // NewAuthHandler builds the auth endpoints. The client id and slug are public:
 // the web app needs them to start sign-in and to link to the App's install page.
-func NewAuthHandler(auth *usecase.AuthService, access *usecase.AccessService, app AppInfo, log *slog.Logger) *AuthHandler {
-	return &AuthHandler{auth: auth, access: access, app: app, log: log}
+func NewAuthHandler(auth *usecase.AuthService, access *usecase.AccessService, app AppInfo, targets *usecase.TargetResolver, log *slog.Logger) *AuthHandler {
+	return &AuthHandler{auth: auth, access: access, app: app, targets: targets, log: log}
 }
 
 // Config returns the public sign-in settings, and whether setup is still due.
@@ -87,7 +88,7 @@ func (h *AuthHandler) Logout(w nethttp.ResponseWriter, r *nethttp.Request) {
 // deploy form can offer environments instead of servers.
 func (h *AuthHandler) Targets(w nethttp.ResponseWriter, r *nethttp.Request) {
 	u, _ := usecase.UserFrom(r.Context())
-	view, err := h.access.Targets(u, r.PathValue("owner"), r.PathValue("repo"))
+	view, err := h.targets.Resolve(r.Context(), u, r.PathValue("owner"), r.PathValue("repo"))
 	if usecase.IsForbidden(err) {
 		writeErrorTo(w, h.log, nethttp.StatusForbidden, err.Error())
 		return

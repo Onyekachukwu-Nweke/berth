@@ -160,3 +160,29 @@ func repoID(ctx context.Context, api *gogithub.Client, owner, repo string) (int,
 	}
 	return int(repository.GetID()), nil
 }
+
+var _ usecase.EnvironmentLister = (*Client)(nil)
+
+// ListEnvironments returns the names of owner/repo's deployment environments,
+// as set in the repo's settings or created by earlier deploys.
+func (c *Client) ListEnvironments(ctx context.Context, t usecase.Token, owner, repo string) ([]string, error) {
+	api, err := gogithub.NewClient(gogithub.WithAuthToken(t.AccessToken))
+	if err != nil {
+		return nil, fmt.Errorf("build github client: %w", err)
+	}
+	var names []string
+	opts := &gogithub.EnvironmentListOptions{ListOptions: gogithub.ListOptions{PerPage: 100}}
+	for {
+		page, resp, err := api.Repositories.ListEnvironments(ctx, owner, repo, opts)
+		if err != nil {
+			return nil, fmt.Errorf("list environments: %w", err)
+		}
+		for _, e := range page.Environments {
+			names = append(names, e.GetName())
+		}
+		if resp.NextPage == 0 {
+			return names, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}

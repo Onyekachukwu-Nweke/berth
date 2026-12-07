@@ -1,4 +1,5 @@
 import type { Deployment } from "@/lib/data";
+import { canonicalEnvironment } from "@/lib/environments";
 
 // One state per deployment, in the words the cockpit uses. The latest Actions
 // run wins; without one (aged out, or GitHub unreachable) the latest recorded
@@ -63,8 +64,8 @@ export function minutesAgo(when: string): number {
 
 // Environment ordering: production first, then staging, then the rest.
 export function envRank(env: string): number {
-  const e = env.toLowerCase();
-  return e === "production" || e === "prod" ? 0 : e === "staging" ? 1 : 2;
+  const e = canonicalEnvironment(env);
+  return e === "production" ? 0 : e === "staging" ? 1 : e === "development" ? 2 : 3;
 }
 
 export function StatusDot({ state }: { state: DeployState }) {

@@ -28,6 +28,10 @@ type Domain struct {
 	Upstream  string    `json:"upstream"`
 	Email     string    `json:"email,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Deployment is the id of the deployment that added the domain through its
+	// own route, so only that deployment may change it. Empty for a domain an
+	// admin pointed at a port, or one added before domains were tagged.
+	Deployment string `json:"deployment,omitempty"`
 }
 
 // DomainInput is what the operator supplies to point a domain at an app. Staging
@@ -128,6 +132,14 @@ func domainScript(proxy string, in DomainInput) (string, error) {
 		return traefik.Script(in.traefikConfig()), nil
 	}
 	return nginx.Script(in.config())
+}
+
+// removeDomainScript is the script that stops serving host behind proxy.
+func removeDomainScript(proxy, host string) string {
+	if proxy == ProxyTraefik {
+		return traefik.RemoveScript(traefik.Config{Domain: host})
+	}
+	return nginx.RemoveScript(nginx.Config{Domain: host})
 }
 
 // toDomain records the input as a stored Domain (without the staging flag, which
@@ -242,11 +254,7 @@ func (s *ServerService) RemoveDomain(ctx context.Context, id, host string, out i
 	defer s.unlock(id)
 
 	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
-	script := nginx.RemoveScript(nginx.Config{Domain: host})
-	if server.ProxyOf() == ProxyTraefik {
-		script = traefik.RemoveScript(traefik.Config{Domain: host})
-	}
-	if runErr := s.runner.RunAsRoot(ctx, target, script, out); runErr != nil {
+	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
 	}
 
@@ -350,10 +358,14 @@ func (s *ServerService) unlock(id string) {
 
 // upsertDomain replaces an existing entry for the same host (case-insensitive) or
 // appends a new one, so configuring a domain twice updates it rather than
-// duplicating it.
+// duplicating it. An untagged update (an admin re-adding the host) keeps the
+// owning deployment when it still proxies to the same port.
 func upsertDomain(domains []Domain, d Domain) []Domain {
 	for i, existing := range domains {
 		if strings.EqualFold(existing.Host, d.Host) {
+			if d.Deployment == "" && existing.Upstream == d.Upstream {
+				d.Deployment = existing.Deployment
+			}
 			domains[i] = d
 			return domains
 		}

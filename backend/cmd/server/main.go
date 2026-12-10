@@ -110,7 +110,8 @@ func run() error {
 	// container, and persists it in the vault so the dashboard panel can
 	// surface it the next time the page loads.
 	uptimeKumaAdminSvc := usecase.NewUptimeKumaAdminService(serverStore, keyStore, sshClient)
-	serversHandler := httpadapter.NewServersHandler(serverSvc, serverPortSvc, serverMetricsSvc, serverLogsSvc, uptimeKumaAdminSvc, accessSvc, logger)
+	deploymentDomainSvc := usecase.NewDeploymentDomainService(serverSvc, deploymentStore, deploymentStore, sshClient, sshClient)
+	serversHandler := httpadapter.NewServersHandler(serverSvc, serverPortSvc, serverMetricsSvc, serverLogsSvc, deploymentDomainSvc, uptimeKumaAdminSvc, accessSvc, logger)
 
 	// Compose the deploy flow: commit the workflow + deploy.sh and provision the
 	// environment/secrets (all github), reading the server record (JSON store)

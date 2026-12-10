@@ -40,9 +40,9 @@ import {
 } from "@/lib/run-steps";
 import { splitLogTimestamp, formatLogTimestamp, fetchDeploymentLogs, fetchServerLogs, type ContainerLog } from "@/lib/server-logs";
 import { classifyJobLogLine, fetchJobLogs } from "@/lib/job-logs";
-import { type DomainPreview, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
+import { type DomainPreview, deploymentPath, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
 import { type DashboardTool, installedDashboards } from "@/lib/dashboards";
-import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth, setDeploymentPort } from "@/lib/app-health";
+import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth } from "@/lib/app-health";
 import { getRepoBranches } from "@/lib/branches";
 import {
   type ApplyResult,
@@ -172,9 +172,6 @@ export function MonitorView({
   // on delete.
   const [confirmDelete, setConfirmDelete] = useState<Deployment | null>(null);
   const [confirmClearLock, setConfirmClearLock] = useState<Deployment | null>(null);
-  // Set when a domain was configured but recording its port on the deployment
-  // failed, so the domain won't associate — surfaced instead of silently lost.
-  const [portAssocError, setPortAssocError] = useState<string | null>(null);
   const [deletedKeys, setDeletedKeys] = useState<Set<string>>(new Set());
   const visibleDeployments = deployments.filter((d) => !deletedKeys.has(deploymentKey(d)));
   const repoGroups = groupByRepo(visibleDeployments);
@@ -228,19 +225,22 @@ export function MonitorView({
 
   // Live streams (add domain / remove domain) for the open card. Each only
   // opens after its ConfirmAction gate is confirmed.
-  // The add variant captures the deployment it was launched from, so a domain's
-  // port is linked to that environment even if the operator switches the
-  // environment chip while the (streamed) domain setup is still running.
+  // A change from the Domains tab captures the deployment it was launched from
+  // and goes through that deployment's own routes (anyone with push access; the
+  // backend checks the port and host are the deployment's, and records the
+  // port). Capturing it means switching the environment chip mid-stream can't
+  // retarget it. Without a deployment (an admin putting a domain on a
+  // dashboard), the admin server routes are used.
   const [domainTarget, setDomainTarget] = useState<
-    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment: Deployment }
-    | { server: ServerView; mode: "remove"; host: string }
+    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment?: Deployment }
+    | { server: ServerView; mode: "remove"; host: string; deployment?: Deployment }
     | null
   >(null);
 
   // Confirmation gates. Nothing touches a server until one is confirmed.
   const [confirmDomain, setConfirmDomain] = useState<
-    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment: Deployment }
-    | { server: ServerView; mode: "remove"; host: string }
+    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment?: Deployment }
+    | { server: ServerView; mode: "remove"; host: string; deployment?: Deployment }
     | null
   >(null);
   // The add-domain preview (nginx config + script), keyed by the host it was
@@ -285,7 +285,8 @@ export function MonitorView({
     if (!confirmDomain || confirmDomain.mode !== "add") return;
     const host = confirmDomain.value.host;
     const ctrl = new AbortController();
-    fetchDomainPreview(confirmDomain.value, confirmDomain.server.id, ctrl.signal)
+    const dep = confirmDomain.deployment;
+    fetchDomainPreview(confirmDomain.value, confirmDomain.server.id, ctrl.signal, dep && deploymentRef(dep))
       .then((res) => {
         if (!ctrl.signal.aborted) setPreviewState({ host, data: "error" in res ? null : res });
       })
@@ -365,19 +366,6 @@ export function MonitorView({
           <Refresh className={refreshing ? "animate-spin" : ""} /> {refreshing ? "Refreshing…" : "Refresh"}
         </button>
       </div>
-
-      {portAssocError && (
-        <div className="mt-6 flex items-start justify-between gap-4 rounded-lg border border-err/30 bg-err/[0.05] px-4 py-3 text-[13px] leading-6 text-err">
-          <span>{portAssocError}</span>
-          <button
-            onClick={() => setPortAssocError(null)}
-            className="shrink-0 text-err transition-colors hover:text-cream"
-            aria-label="dismiss"
-          >
-            dismiss
-          </button>
-        </div>
-      )}
 
       <div className="rise mt-6 flex flex-col gap-5" style={{ animationDelay: "80ms" }}>
         {repoGroups.length === 0 && (
@@ -463,7 +451,10 @@ export function MonitorView({
                     onAddDomain={(server, value) =>
                       setConfirmDomain({ server, mode: "add", value, deployment: openDeployment })
                     }
-                    onRemoveDomain={(server, host) => setConfirmDomain({ server, mode: "remove", host })}
+                    onRemoveDomain={(server, host) =>
+                      setConfirmDomain({ server, mode: "remove", host, deployment: openDeployment })
+                    }
+                    onAddDashboardDomain={(server, value) => setConfirmDomain({ server, mode: "add", value })}
                     onDelete={() => setConfirmDelete(openDeployment)}
                     onClearLock={() => setConfirmClearLock(openDeployment)}
                   />
@@ -484,29 +475,12 @@ export function MonitorView({
           }
           subtitle={domainTarget.server.ip}
           timezone={domainTarget.server.timezone}
-          url={
-            domainTarget.mode === "add"
-              ? addDomainUrl(domainTarget.server.id, domainTarget.value)
-              : removeDomainUrl(domainTarget.server.id, domainTarget.host)
-          }
-          onDone={async (ok) => {
+          url={domainStreamUrl(domainTarget)}
+          body={domainStreamBody(domainTarget)}
+          onDone={(ok) => {
             if (!ok) return;
-            if (domainTarget.mode === "add") {
-              recordDomainAdd(domainTarget.server.id, domainTarget.value);
-              // Record the domain's port as the port of the deployment this flow
-              // was launched from (captured in domainTarget, so switching the
-              // environment chip mid-stream can't retarget it). The card matches
-              // domain→deployment by port; if this link fails, surface it —
-              // otherwise the domain silently won't show on that environment.
-              const dep = domainTarget.deployment;
-              const [owner, repo] = splitRepo(dep.repo);
-              const linked = await setDeploymentPort(owner, repo, dep.environment, Number(domainTarget.value.upstream));
-              if (!linked) {
-                setPortAssocError(
-                  `${domainTarget.value.host} is live on the server, but linking it to ${dep.app} (${dep.environment}) failed. re-add the domain, or set the app port, or it won't show on this card.`,
-                );
-              }
-            } else recordDomainRemove(domainTarget.server.id, domainTarget.host);
+            if (domainTarget.mode === "add") recordDomainAdd(domainTarget.server.id, domainTarget.value);
+            else recordDomainRemove(domainTarget.server.id, domainTarget.host);
             startRefresh(() => router.refresh());
           }}
           onClose={() => setDomainTarget(null)}
@@ -874,6 +848,7 @@ function ExpandedCard({
   isAdmin,
   onAddDomain,
   onRemoveDomain,
+  onAddDashboardDomain,
   onDelete,
   onClearLock,
 }: {
@@ -886,6 +861,9 @@ function ExpandedCard({
   isAdmin: boolean;
   onAddDomain: (server: ServerView, value: DomainFormValue) => void;
   onRemoveDomain: (server: ServerView, host: string) => void;
+  // A dashboard's domain points at the tool's port, not the app's, so it goes
+  // through the admin server route rather than the deployment's.
+  onAddDashboardDomain: (server: ServerView, value: DomainFormValue) => void;
   onDelete: () => void;
   onClearLock: () => void;
 }) {
@@ -1114,7 +1092,7 @@ function ExpandedCard({
 
         {/* monitoring dashboards reached through the ssh tunnel */}
         {tab === "monitoring" && server && dashboards.length > 0 && (
-          <DashboardsPanel server={server} dashboards={dashboards} active onAddDomain={onAddDomain} />
+          <DashboardsPanel server={server} dashboards={dashboards} active onAddDomain={onAddDashboardDomain} />
         )}
 
         {/* settings: read-only metadata + the danger zone (lock recovery, delete) */}
@@ -2229,19 +2207,46 @@ function LogsViewer({
 }
 
 
-// Builds the add-domain SSE URL: ?host=&upstream=&aliases=&email=&staging=.
-function addDomainUrl(serverId: string, v: DomainFormValue): string {
-  const qs = new URLSearchParams();
-  qs.set("host", v.host);
-  if (v.upstream) qs.set("upstream", v.upstream);
-  if (v.aliases.length) qs.set("aliases", v.aliases.join(","));
-  if (v.email) qs.set("email", v.email);
-  if (v.staging) qs.set("staging", "1");
-  return `/api/servers/${serverId}/domains/add?${qs.toString()}`;
+type DomainStream =
+  | { server: ServerView; mode: "add"; value: DomainFormValue; deployment?: Deployment }
+  | { server: ServerView; mode: "remove"; host: string; deployment?: Deployment };
+
+// deploymentRef is the owner/repo/environment a deployment's routes are keyed by.
+function deploymentRef(d: Deployment) {
+  const [owner, repo] = splitRepo(d.repo);
+  return { owner, repo, environment: d.environment };
 }
 
-function removeDomainUrl(serverId: string, host: string): string {
-  return `/api/servers/${serverId}/domains/remove?host=${encodeURIComponent(host)}`;
+// domainStreamUrl picks the route a domain change streams from: the
+// deployment's own (a POST) when it came from a deployment, otherwise the admin
+// server route (an EventSource GET).
+function domainStreamUrl(t: DomainStream): string {
+  if (t.deployment) {
+    const base = `/api/deployments/${deploymentPath(deploymentRef(t.deployment))}/domains`;
+    return t.mode === "add" ? base : `${base}/remove`;
+  }
+  if (t.mode === "remove") return `/api/servers/${t.server.id}/domains/remove?host=${encodeURIComponent(t.host)}`;
+  const qs = new URLSearchParams();
+  qs.set("host", t.value.host);
+  if (t.value.upstream) qs.set("upstream", t.value.upstream);
+  if (t.value.aliases.length) qs.set("aliases", t.value.aliases.join(","));
+  if (t.value.email) qs.set("email", t.value.email);
+  if (t.value.staging) qs.set("staging", "1");
+  return `/api/servers/${t.server.id}/domains/add?${qs.toString()}`;
+}
+
+// domainStreamBody is the POST body for a deployment's domain change; undefined
+// keeps StreamLog in GET mode for the admin server route.
+function domainStreamBody(t: DomainStream): unknown {
+  if (!t.deployment) return undefined;
+  if (t.mode === "remove") return { host: t.host };
+  return {
+    host: t.value.host,
+    aliases: t.value.aliases,
+    email: t.value.email,
+    staging: t.value.staging,
+    upstream: t.value.upstream,
+  };
 }
 
 // Splits an "owner/repo" string into its parts for the run-steps fetch.

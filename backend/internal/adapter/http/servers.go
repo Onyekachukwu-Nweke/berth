@@ -22,6 +22,7 @@ type ServersHandler struct {
 	ports   *usecase.ServerPortService
 	metrics *usecase.ServerMetricsService
 	logs    *usecase.ServerLogsService
+	domains *usecase.DeploymentDomainService
 	ukAdmin *usecase.UptimeKumaAdminService
 	access  *usecase.AccessService
 	log     *slog.Logger
@@ -29,12 +30,13 @@ type ServersHandler struct {
 
 // NewServersHandler wires the handler to the server service, the port-check,
 // metrics, logs, dashboard-proxy, and uptime kuma admin services, and a logger.
-func NewServersHandler(svc *usecase.ServerService, ports *usecase.ServerPortService, metrics *usecase.ServerMetricsService, logs *usecase.ServerLogsService, ukAdmin *usecase.UptimeKumaAdminService, access *usecase.AccessService, log *slog.Logger) *ServersHandler {
+func NewServersHandler(svc *usecase.ServerService, ports *usecase.ServerPortService, metrics *usecase.ServerMetricsService, logs *usecase.ServerLogsService, domains *usecase.DeploymentDomainService, ukAdmin *usecase.UptimeKumaAdminService, access *usecase.AccessService, log *slog.Logger) *ServersHandler {
 	return &ServersHandler{
 		svc:     svc,
 		ports:   ports,
 		metrics: metrics,
 		logs:    logs,
+		domains: domains,
 		ukAdmin: ukAdmin,
 		access:  access,
 		log:     log,
@@ -319,6 +321,62 @@ func (h *ServersHandler) RemoveDomain(w nethttp.ResponseWriter, r *nethttp.Reque
 	host := r.URL.Query().Get("host")
 	streamSSE(w, h.log, "domain removed", func(out io.Writer) error {
 		return h.svc.RemoveDomain(r.Context(), id, host, out)
+	})
+}
+
+// deploymentDomainRequest is the body of a deployment's add or remove domain
+// call. Upstream is optional: the service picks the deployment's port.
+type deploymentDomainRequest struct {
+	Host     string   `json:"host"`
+	Aliases  []string `json:"aliases"`
+	Email    string   `json:"email"`
+	Staging  bool     `json:"staging"`
+	Upstream string   `json:"upstream"`
+}
+
+// DeploymentDomainPreview renders what adding a domain to the deployment would
+// write and run, from ?host=&aliases=&email=&upstream=. No server is touched.
+func (h *ServersHandler) DeploymentDomainPreview(w nethttp.ResponseWriter, r *nethttp.Request) {
+	owner, repo, environment := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("environment")
+	artifacts, err := h.domains.Preview(owner, repo, environment, domainInput(r))
+	if errors.Is(err, usecase.ErrDeploymentNotFound) {
+		h.writeError(w, nethttp.StatusNotFound, "deployment not found")
+		return
+	}
+	if err != nil {
+		h.writeError(w, nethttp.StatusBadRequest, err.Error())
+		return
+	}
+	h.writeJSON(w, nethttp.StatusOK, artifacts)
+}
+
+// AddDeploymentDomain points a domain at the deployment's own app, streaming the
+// live log as SSE. It is a POST, which browsers never retry on their own, so a
+// dropped connection cannot run it twice.
+func (h *ServersHandler) AddDeploymentDomain(w nethttp.ResponseWriter, r *nethttp.Request) {
+	owner, repo, environment := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("environment")
+	var req deploymentDomainRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, nethttp.StatusBadRequest, "invalid request body")
+		return
+	}
+	in := usecase.DomainInput{Host: req.Host, Aliases: req.Aliases, Email: req.Email, Staging: req.Staging, Upstream: req.Upstream}
+	streamSSE(w, h.log, "domain is live", func(out io.Writer) error {
+		return h.domains.Add(r.Context(), owner, repo, environment, in, out)
+	})
+}
+
+// RemoveDeploymentDomain takes one of the deployment's own domains down,
+// streaming the live log as SSE.
+func (h *ServersHandler) RemoveDeploymentDomain(w nethttp.ResponseWriter, r *nethttp.Request) {
+	owner, repo, environment := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("environment")
+	var req deploymentDomainRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, nethttp.StatusBadRequest, "invalid request body")
+		return
+	}
+	streamSSE(w, h.log, "domain removed", func(out io.Writer) error {
+		return h.domains.Remove(r.Context(), owner, repo, environment, req.Host, out)
 	})
 }
 

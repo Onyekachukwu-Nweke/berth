@@ -56,7 +56,7 @@ func TestParseContainerLogsEmpty(t *testing.T) {
 func TestLogsScriptsRender(t *testing.T) {
 	for name, s := range map[string]string{
 		"server":     fmt.Sprintf(serverLogsScript, 200),
-		"deployment": fmt.Sprintf(deploymentLogsScript, 200, "mtb-aaa"),
+		"deployment": deploymentLogsScript("mtb-aaa", 200),
 	} {
 		if strings.Contains(s, "%!") {
 			t.Errorf("%s script has a bad format verb:\n%s", name, s)
@@ -65,7 +65,7 @@ func TestLogsScriptsRender(t *testing.T) {
 			t.Errorf("%s script did not render as expected:\n%s", name, s)
 		}
 	}
-	if s := fmt.Sprintf(deploymentLogsScript, 200, "mtb-aaa"); !strings.Contains(s, "label=com.docker.compose.project=mtb-aaa") || !strings.Contains(s, "name=^/?mtb-aaa$") {
+	if s := deploymentLogsScript("mtb-aaa", 200); !strings.Contains(s, "label=com.docker.compose.project=mtb-aaa") || !strings.Contains(s, "name=^/?mtb-aaa$") {
 		t.Errorf("deployment script does not select by the id:\n%s", s)
 	}
 }
@@ -76,5 +76,31 @@ func TestDeploymentLogsRefusesUnsafeID(t *testing.T) {
 		if _, err := c.DeploymentLogs(context.Background(), usecase.SSHTarget{}, id, 10); err == nil {
 			t.Errorf("DeploymentLogs(%q) accepted an unsafe id", id)
 		}
+	}
+}
+
+func TestDeploymentPortsScript(t *testing.T) {
+	s := deploymentPortsScript("mtb-aaa")
+	if strings.Contains(s, "%!") || strings.Contains(s, "docker ps -aq") {
+		t.Errorf("ports script should render and read running containers only:\n%s", s)
+	}
+	for _, want := range []string{"label=com.docker.compose.project=mtb-aaa", "label=mountabo.deployment=mtb-aaa", "name=^/?mtb-aaa$", ".HostPort"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("ports script missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestParsePorts(t *testing.T) {
+	got := parsePorts("3000\n6379\n3000\n\nnot-a-port\n0\n70000\n80\n")
+	want := []int{80, 3000, 6379}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parsePorts = %v, want %v", got, want)
+	}
+}
+
+func TestDeploymentPortsRefusesUnsafeID(t *testing.T) {
+	if _, err := (&Client{}).DeploymentPorts(context.Background(), usecase.SSHTarget{}, "x; reboot"); err == nil {
+		t.Error("DeploymentPorts accepted an unsafe id")
 	}
 }

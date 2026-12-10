@@ -57,7 +57,8 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("POST /api/servers", g.Admin(sv.Add))
 	mux.HandleFunc("GET /api/servers/{id}/setup", g.Admin(sv.Setup))
 	mux.HandleFunc("GET /api/servers/{id}/options", g.Admin(sv.ApplyOptions))
-	// A shared server's logs mix several clients' apps, so they stay admin-only.
+	// A shared server's logs mix several clients' apps, so they stay admin-only;
+	// everyone else reads their own deployment's logs (below).
 	mux.HandleFunc("GET /api/servers/{id}/logs", g.Admin(sv.Logs))
 	mux.HandleFunc("GET /api/servers/{id}/dashboard/uptime-kuma/admin", g.Admin(sv.UptimeKumaAdmin))
 	mux.HandleFunc("POST /api/servers/{id}/dashboard/uptime-kuma/admin/reset", g.Admin(sv.ResetUptimeKumaAdmin))
@@ -78,10 +79,16 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("GET /api/deployments", g.User(mon.Deployments))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/health", g.Repo(read, mon.Health))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/release", g.Repo(read, rel.State))
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/logs", g.Repo(read, sv.DeploymentLogs))
+	// A deployment's own domains: the port must be one its containers publish,
+	// and a host already on the server must be its own, so pushing to one repo
+	// never reaches another app on a shared server.
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/domains/preview", g.Repo(read, sv.DeploymentDomainPreview))
+	mux.HandleFunc("POST /api/deployments/{owner}/{repo}/{environment}/domains", g.Repo(write, sv.AddDeploymentDomain))
+	mux.HandleFunc("POST /api/deployments/{owner}/{repo}/{environment}/domains/remove", g.Repo(write, sv.RemoveDeploymentDomain))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/secrets", g.Repo(read, sec.List))
 	mux.HandleFunc("PUT /api/deployments/{owner}/{repo}/{environment}/secrets", g.Repo(write, sec.Set))
 	mux.HandleFunc("DELETE /api/deployments/{owner}/{repo}/{environment}/secrets/{name}", g.Repo(write, sec.Delete))
-	mux.HandleFunc("PUT /api/deployments/{owner}/{repo}/{environment}/port", g.Repo(write, mon.SetPort))
 	mux.HandleFunc("DELETE /api/deployments/{owner}/{repo}/{environment}/lock", g.Repo(write, mon.ClearLock))
 	// Release operations. The mutation is a POST that returns an operation id; the
 	// log is a separate GET stream. Driving the mutation from the stream itself

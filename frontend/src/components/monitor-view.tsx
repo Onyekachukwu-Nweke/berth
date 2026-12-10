@@ -22,6 +22,7 @@ import {
 } from "@/components/icons";
 import type { Deployment, DeployRun, Release, ReleaseStatus, RunStatus } from "@/lib/data";
 import type { Domain, ServerView } from "@/lib/servers";
+import { domainBelongsTo } from "@/lib/domain-owner";
 import {
   type ServerMetrics,
   fetchServerMetrics,
@@ -38,11 +39,11 @@ import {
   fetchRunSteps,
   runActive,
 } from "@/lib/run-steps";
-import { isLogHeader, logHeaderName, splitLogTimestamp, formatLogTimestamp, fetchServerLogs } from "@/lib/server-logs";
+import { splitLogTimestamp, formatLogTimestamp, fetchDeploymentLogs, fetchServerLogs, type ContainerLog } from "@/lib/server-logs";
 import { classifyJobLogLine, fetchJobLogs } from "@/lib/job-logs";
-import { type DomainPreview, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
+import { type DomainPreview, deploymentPath, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
 import { type DashboardTool, installedDashboards } from "@/lib/dashboards";
-import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth, setDeploymentPort } from "@/lib/app-health";
+import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth } from "@/lib/app-health";
 import { getRepoBranches } from "@/lib/branches";
 import {
   type ApplyResult,
@@ -172,9 +173,6 @@ export function MonitorView({
   // on delete.
   const [confirmDelete, setConfirmDelete] = useState<Deployment | null>(null);
   const [confirmClearLock, setConfirmClearLock] = useState<Deployment | null>(null);
-  // Set when a domain was configured but recording its port on the deployment
-  // failed, so the domain won't associate — surfaced instead of silently lost.
-  const [portAssocError, setPortAssocError] = useState<string | null>(null);
   const [deletedKeys, setDeletedKeys] = useState<Set<string>>(new Set());
   const visibleDeployments = deployments.filter((d) => !deletedKeys.has(deploymentKey(d)));
   const repoGroups = groupByRepo(visibleDeployments);
@@ -228,19 +226,22 @@ export function MonitorView({
 
   // Live streams (add domain / remove domain) for the open card. Each only
   // opens after its ConfirmAction gate is confirmed.
-  // The add variant captures the deployment it was launched from, so a domain's
-  // port is linked to that environment even if the operator switches the
-  // environment chip while the (streamed) domain setup is still running.
+  // A change from the Domains tab captures the deployment it was launched from
+  // and goes through that deployment's own routes (anyone with push access; the
+  // backend checks the port and host are the deployment's, and records the
+  // port). Capturing it means switching the environment chip mid-stream can't
+  // retarget it. Without a deployment (an admin putting a domain on a
+  // dashboard), the admin server routes are used.
   const [domainTarget, setDomainTarget] = useState<
-    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment: Deployment }
-    | { server: ServerView; mode: "remove"; host: string }
+    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment?: Deployment }
+    | { server: ServerView; mode: "remove"; host: string; deployment?: Deployment }
     | null
   >(null);
 
   // Confirmation gates. Nothing touches a server until one is confirmed.
   const [confirmDomain, setConfirmDomain] = useState<
-    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment: Deployment }
-    | { server: ServerView; mode: "remove"; host: string }
+    | { server: ServerView; mode: "add"; value: DomainFormValue; deployment?: Deployment }
+    | { server: ServerView; mode: "remove"; host: string; deployment?: Deployment }
     | null
   >(null);
   // The add-domain preview (nginx config + script), keyed by the host it was
@@ -285,7 +286,8 @@ export function MonitorView({
     if (!confirmDomain || confirmDomain.mode !== "add") return;
     const host = confirmDomain.value.host;
     const ctrl = new AbortController();
-    fetchDomainPreview(confirmDomain.value, confirmDomain.server.id, ctrl.signal)
+    const dep = confirmDomain.deployment;
+    fetchDomainPreview(confirmDomain.value, confirmDomain.server.id, ctrl.signal, dep && deploymentRef(dep))
       .then((res) => {
         if (!ctrl.signal.aborted) setPreviewState({ host, data: "error" in res ? null : res });
       })
@@ -309,13 +311,14 @@ export function MonitorView({
 
   // After a successful domain change, reflect it locally so the panels stay
   // current without a refetch, then refresh to re-pull authoritative state.
-  function recordDomainAdd(serverId: string, value: DomainFormValue) {
+  function recordDomainAdd(serverId: string, value: DomainFormValue, deployment?: Deployment) {
     const entry: Domain = {
       host: value.host,
       aliases: value.aliases,
       upstream: value.upstream,
       email: value.email || undefined,
       createdAt: new Date().toISOString(),
+      deployment: deployment?.deploymentId || undefined,
     };
     setServerList((list) =>
       list.map((s) =>
@@ -365,19 +368,6 @@ export function MonitorView({
           <Refresh className={refreshing ? "animate-spin" : ""} /> {refreshing ? "Refreshing…" : "Refresh"}
         </button>
       </div>
-
-      {portAssocError && (
-        <div className="mt-6 flex items-start justify-between gap-4 rounded-lg border border-err/30 bg-err/[0.05] px-4 py-3 text-[13px] leading-6 text-err">
-          <span>{portAssocError}</span>
-          <button
-            onClick={() => setPortAssocError(null)}
-            className="shrink-0 text-err transition-colors hover:text-cream"
-            aria-label="dismiss"
-          >
-            dismiss
-          </button>
-        </div>
-      )}
 
       <div className="rise mt-6 flex flex-col gap-5" style={{ animationDelay: "80ms" }}>
         {repoGroups.length === 0 && (
@@ -463,7 +453,10 @@ export function MonitorView({
                     onAddDomain={(server, value) =>
                       setConfirmDomain({ server, mode: "add", value, deployment: openDeployment })
                     }
-                    onRemoveDomain={(server, host) => setConfirmDomain({ server, mode: "remove", host })}
+                    onRemoveDomain={(server, host) =>
+                      setConfirmDomain({ server, mode: "remove", host, deployment: openDeployment })
+                    }
+                    onAddDashboardDomain={(server, value) => setConfirmDomain({ server, mode: "add", value })}
                     onDelete={() => setConfirmDelete(openDeployment)}
                     onClearLock={() => setConfirmClearLock(openDeployment)}
                   />
@@ -484,29 +477,12 @@ export function MonitorView({
           }
           subtitle={domainTarget.server.ip}
           timezone={domainTarget.server.timezone}
-          url={
-            domainTarget.mode === "add"
-              ? addDomainUrl(domainTarget.server.id, domainTarget.value)
-              : removeDomainUrl(domainTarget.server.id, domainTarget.host)
-          }
-          onDone={async (ok) => {
+          url={domainStreamUrl(domainTarget)}
+          body={domainStreamBody(domainTarget)}
+          onDone={(ok) => {
             if (!ok) return;
-            if (domainTarget.mode === "add") {
-              recordDomainAdd(domainTarget.server.id, domainTarget.value);
-              // Record the domain's port as the port of the deployment this flow
-              // was launched from (captured in domainTarget, so switching the
-              // environment chip mid-stream can't retarget it). The card matches
-              // domain→deployment by port; if this link fails, surface it —
-              // otherwise the domain silently won't show on that environment.
-              const dep = domainTarget.deployment;
-              const [owner, repo] = splitRepo(dep.repo);
-              const linked = await setDeploymentPort(owner, repo, dep.environment, Number(domainTarget.value.upstream));
-              if (!linked) {
-                setPortAssocError(
-                  `${domainTarget.value.host} is live on the server, but linking it to ${dep.app} (${dep.environment}) failed. re-add the domain, or set the app port, or it won't show on this card.`,
-                );
-              }
-            } else recordDomainRemove(domainTarget.server.id, domainTarget.host);
+            if (domainTarget.mode === "add") recordDomainAdd(domainTarget.server.id, domainTarget.value, domainTarget.deployment);
+            else recordDomainRemove(domainTarget.server.id, domainTarget.host);
             startRefresh(() => router.refresh());
           }}
           onClose={() => setDomainTarget(null)}
@@ -874,6 +850,7 @@ function ExpandedCard({
   isAdmin,
   onAddDomain,
   onRemoveDomain,
+  onAddDashboardDomain,
   onDelete,
   onClearLock,
 }: {
@@ -886,6 +863,9 @@ function ExpandedCard({
   isAdmin: boolean;
   onAddDomain: (server: ServerView, value: DomainFormValue) => void;
   onRemoveDomain: (server: ServerView, host: string) => void;
+  // A dashboard's domain points at the tool's port, not the app's, so it goes
+  // through the admin server route rather than the deployment's.
+  onAddDashboardDomain: (server: ServerView, value: DomainFormValue) => void;
   onDelete: () => void;
   onClearLock: () => void;
 }) {
@@ -894,11 +874,11 @@ function ExpandedCard({
   const live = d.liveUrl ? d.liveUrl.replace(/^https?:\/\//, "") : "";
   const dashboards = isAdmin ? installedDashboards(server?.options) : [];
 
-  // Custom domains are scoped to this environment by its published port: only
-  // domains whose nginx upstream is this deployment's port are shown, so one
-  // server hosting several environments never cross-lists another's domain.
+  // Custom domains are scoped to this environment: the ones tagged with it, or
+  // untagged ones on its port (the same rule the backend uses), so one server
+  // hosting several environments never cross-lists another's domain.
   const envPort = d.port > 0 ? String(d.port) : undefined;
-  const envDomains = envPort ? (server?.domains ?? []).filter((dm) => dm.upstream === envPort) : [];
+  const envDomains = (server?.domains ?? []).filter((dm) => domainBelongsTo(dm, d));
 
   type TabKey = "overview" | "deploys" | "logs" | "secrets" | "domains" | "monitoring" | "settings";
 
@@ -1071,8 +1051,18 @@ function ExpandedCard({
           </div>
         )}
 
-        {/* container logs (server-scoped; follows the selected env's server) */}
-        {tab === "logs" && <LogsViewer serverId={d.serverId} ready={Boolean(server)} active />}
+        {/* container logs: this deployment's own containers; admins can widen
+            to everything running on the server. */}
+        {tab === "logs" && (
+          <LogsViewer
+            owner={owner}
+            repo={repo}
+            environment={d.environment}
+            serverId={d.serverId}
+            ready={Boolean(server)}
+            isAdmin={isAdmin}
+          />
+        )}
 
         {/* per-environment GitHub Actions secrets: names + updated times (values
             are write-only), managed classification, .env.example gaps, compare. */}
@@ -1096,7 +1086,7 @@ function ExpandedCard({
               onAdd={(value) => onAddDomain(server, value)}
               onRemove={(host) => onRemoveDomain(server, host)}
               scoped
-              filterUpstream={envPort}
+              domains={envDomains}
               defaultPort={envPort}
             />
           </div>
@@ -1104,7 +1094,7 @@ function ExpandedCard({
 
         {/* monitoring dashboards reached through the ssh tunnel */}
         {tab === "monitoring" && server && dashboards.length > 0 && (
-          <DashboardsPanel server={server} dashboards={dashboards} active onAddDomain={onAddDomain} />
+          <DashboardsPanel server={server} dashboards={dashboards} active onAddDomain={onAddDashboardDomain} />
         )}
 
         {/* settings: read-only metadata + the danger zone (lock recovery, delete) */}
@@ -2047,113 +2037,125 @@ function JobLogLines({ lines }: { lines: string[] | null }) {
   );
 }
 
-// LogsViewer fetches and shows the open server's running container logs in a
-// dark, scrollable terminal panel, with a refresh control and an empty state.
-function LogsViewer({ serverId, ready, active }: { serverId: string; ready: boolean; active: boolean }) {
-  // null = not read yet (shows "reading…"); [] = read, but no logs.
-  const [lines, setLines] = useState<string[] | null>(null);
-  // Tracks an in-flight refresh triggered from the button (an event handler).
+// LogsViewer shows container logs in a dark, scrollable terminal panel. By
+// default it reads only this deployment's containers (its app and whatever its
+// compose file runs beside it), labelled by service. Admins can switch to the
+// whole server, where berth's containers read "<repo> · <env> · <service>" and
+// anything berth did not deploy is marked as such.
+function LogsViewer({
+  owner,
+  repo,
+  environment,
+  serverId,
+  ready,
+  isAdmin,
+}: {
+  owner: string;
+  repo: string;
+  environment: string;
+  serverId: string;
+  ready: boolean;
+  isAdmin: boolean;
+}) {
+  type Scope = "deployment" | "server";
+  const [scope, setScope] = useState<Scope>("deployment");
+  // null = not read yet (shows "reading…"); [] = read, but nothing found.
+  const [containers, setContainers] = useState<ContainerLog[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  // The picked service chip: "" = all containers, otherwise the container name
-  // (which on a compose stack is "<project>-<service>-<index>"). One container
-  // per chip in the row above the log body, so the operator can zoom into the
-  // app's own service instead of reading every line a compose stack prints.
-  const [pickedService, setPickedService] = useState<string>("");
+  // The picked container's docker name; "" shows them all, each under its label.
+  const [picked, setPicked] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Read once the section is open (not just the card), so collapsed logs do not
-  // pull over SSH until the operator expands them. setState only happens once
-  // the fetch resolves, so the effect never sets state synchronously.
+  const load = useCallback(
+    (which: Scope, signal?: AbortSignal) =>
+      which === "server"
+        ? fetchServerLogs(serverId, 200, signal)
+        : fetchDeploymentLogs(owner, repo, environment, 200, signal),
+    [owner, repo, environment, serverId],
+  );
+
+  // Read when nothing is loaded for the current scope. setState only happens
+  // once the fetch resolves, so the effect never sets state synchronously.
   useEffect(() => {
-    if (!serverId || !active || lines !== null) return;
+    if (!ready || containers !== null) return;
     const ctrl = new AbortController();
-    fetchServerLogs(serverId, 200, ctrl.signal).then((res) => {
-      if (!ctrl.signal.aborted) setLines(res?.lines ?? []);
+    load(scope, ctrl.signal).then((res) => {
+      if (!ctrl.signal.aborted) setContainers(res ?? []);
     });
     return () => ctrl.abort();
-  }, [serverId, active, lines]);
+  }, [ready, containers, scope, load]);
 
-  // Manual refresh from the button (an event handler, not an effect).
   async function refresh() {
-    if (!serverId || refreshing) return;
+    if (!ready || refreshing) return;
     setRefreshing(true);
-    const res = await fetchServerLogs(serverId, 200);
-    setLines(res?.lines ?? []);
+    const res = await load(scope);
+    setContainers(res ?? []);
     setRefreshing(false);
+  }
+
+  function switchScope(next: Scope) {
+    if (next === scope) return;
+    setScope(next);
+    setPicked("");
+    setContainers(null);
   }
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [lines, pickedService]);
+  }, [containers, picked]);
 
-  // Containers found in the log output, in the order they first appear. The
-  // chip row below lets the operator filter to one service's lines (the app's
-  // own output, instead of every container in the compose stack).
-  const containers: string[] = [];
-  if (lines) {
-    for (const line of lines) {
-      if (isLogHeader(line)) {
-        const name = logHeaderName(line);
-        if (!containers.includes(name)) containers.push(name);
-      }
-    }
-  }
-
-  // Filter lines to the picked container's group: include the header itself
-  // plus every line up to the next header. With no pick, show everything.
-  const visibleLines: string[] = [];
-  if (lines) {
-    let inPicked = pickedService === "";
-    for (const line of lines) {
-      if (isLogHeader(line)) {
-        inPicked = pickedService === "" || logHeaderName(line) === pickedService;
-      }
-      if (inPicked) visibleLines.push(line);
-    }
-  }
+  const shown = (containers ?? []).filter((c) => picked === "" || c.name === picked);
+  const pickedLabel = containers?.find((c) => c.name === picked)?.label ?? "";
+  const chip = (active: boolean) =>
+    `rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
+      active ? "bg-surface-hover text-cream" : "text-muted hover:bg-surface-2 hover:text-cream"
+    }`;
 
   return (
     <div className="mt-4 overflow-hidden rounded-lg border border-line bg-black/40">
-      <div className="flex items-center justify-between border-b border-line px-5 py-3">
+      <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
         <span className="flex items-center gap-2 text-[12.5px] text-muted">
-          <Terminal className="text-faint" /> {pickedService === "" ? "running containers" : pickedService}{" "}· last 200 lines
+          <Terminal className="text-faint" />{" "}
+          {picked !== "" ? pickedLabel : scope === "server" ? "every container on this server" : "this deployment"}{" "}
+          · last 200 lines
         </span>
-        <button
-          onClick={() => void refresh()}
-          disabled={refreshing || !ready}
-          className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] text-cream transition-colors hover:bg-surface-hover disabled:opacity-50"
-        >
-          <Refresh className={refreshing ? "animate-spin" : ""} /> {refreshing ? "reading…" : "refresh"}
-        </button>
+        <span className="flex items-center gap-2">
+          {isAdmin && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface p-1">
+              <button onClick={() => switchScope("deployment")} className={chip(scope === "deployment")}>
+                deployment
+              </button>
+              <button onClick={() => switchScope("server")} className={chip(scope === "server")}>
+                whole server
+              </button>
+            </span>
+          )}
+          <button
+            onClick={() => void refresh()}
+            disabled={refreshing || !ready}
+            className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] text-cream transition-colors hover:bg-surface-hover disabled:opacity-50"
+          >
+            <Refresh className={refreshing ? "animate-spin" : ""} /> {refreshing ? "reading…" : "refresh"}
+          </button>
+        </span>
       </div>
-      {/* Service chips: "all" + each running container. Same segmented-control
-          pattern as the home page filter chips, so an operator can switch from
-          the full container stack to one service's lines and back. */}
-      {containers.length > 1 && (
+      {/* Container chips: "all" plus one per container, by readable label. */}
+      {containers && containers.length > 1 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-5 py-3">
-          <span className="text-[11px] font-medium text-muted">log</span>
+          <span className="text-[11px] font-medium text-muted">{scope === "server" ? "container" : "service"}</span>
           <span className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface p-1">
-            <button
-              onClick={() => setPickedService("")}
-              className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
-                pickedService === ""
-                  ? "bg-surface-hover text-cream"
-                  : "text-muted hover:bg-surface-2 hover:text-cream"
-              }`}
-            >
-              every container
+            <button onClick={() => setPicked("")} className={chip(picked === "")}>
+              all
             </button>
-            {containers.map((name) => (
+            {containers.map((c) => (
               <button
-                key={name}
-                onClick={() => setPickedService(name)}
-                className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
-                  pickedService === name
-                    ? "bg-surface-hover text-cream"
-                    : "text-muted hover:bg-surface-2 hover:text-cream"
-                }`}
+                key={c.name}
+                onClick={() => setPicked(c.name)}
+                title={c.managed ? c.name : `${c.name} · not deployed by berth`}
+                className={chip(picked === c.name)}
               >
-                {name}
+                <span className={c.managed ? "" : "italic"}>{c.label}</span>
+                {c.state !== "running" && <span className="ml-1.5 text-[10.5px] text-faint">{c.state}</span>}
               </button>
             ))}
           </span>
@@ -2165,35 +2167,41 @@ function LogsViewer({ serverId, ready, active }: { serverId: string; ready: bool
       >
         {!ready ? (
           <p className="text-muted">this server is not set up yet, so it has no container logs.</p>
-        ) : lines === null ? (
+        ) : containers === null ? (
           <p className="text-muted">reading container logs…</p>
-        ) : lines.length === 0 ? (
-          <p className="text-muted">no logs yet. once a container is running its output shows here.</p>
-        ) : visibleLines.length === 0 ? (
-          <p className="text-muted">no lines for {pickedService} yet.</p>
+        ) : containers.length === 0 ? (
+          <p className="text-muted">
+            {scope === "server"
+              ? "nothing is running on this server."
+              : "no containers found for this deployment yet. once it has deployed, its output shows here."}
+          </p>
         ) : (
-          visibleLines.map((line, i) => {
-            if (isLogHeader(line)) {
-              // When the operator has zoomed in on one service, the header
-              // becomes redundant (the chip already names it), so it is
-              // suppressed and only the lines below it render.
-              if (pickedService !== "") return null;
-              return (
-                <p key={i} className="mt-3 first:mt-0 text-[11px] font-semibold text-cream">
-                  {logHeaderName(line)}
+          shown.map((c) => (
+            <div key={c.name} className="mt-3 first:mt-0">
+              {picked === "" && (
+                <p className="text-[11px] font-semibold text-cream" title={c.name}>
+                  {c.label}
+                  {c.state !== "running" && <span className="ml-2 font-normal text-faint">{c.state}</span>}
+                  {!c.managed && <span className="ml-2 font-normal text-faint">not deployed by berth</span>}
                 </p>
-              );
-            }
-            const { ts, text } = splitLogTimestamp(line);
-            return (
-              <p key={i} className="whitespace-pre-wrap break-words text-body">
-                {ts && (
-                  <span className="mr-3 select-none font-semibold text-cream">{formatLogTimestamp(ts)}</span>
-                )}
-                {text}
-              </p>
-            );
-          })
+              )}
+              {c.lines.length === 0 ? (
+                <p className="text-muted">no output yet.</p>
+              ) : (
+                c.lines.map((line, i) => {
+                  const { ts, text } = splitLogTimestamp(line);
+                  return (
+                    <p key={i} className="whitespace-pre-wrap break-words text-body">
+                      {ts && (
+                        <span className="mr-3 select-none font-semibold text-cream">{formatLogTimestamp(ts)}</span>
+                      )}
+                      {text}
+                    </p>
+                  );
+                })
+              )}
+            </div>
+          ))
         )}
       </div>
     </div>
@@ -2201,19 +2209,46 @@ function LogsViewer({ serverId, ready, active }: { serverId: string; ready: bool
 }
 
 
-// Builds the add-domain SSE URL: ?host=&upstream=&aliases=&email=&staging=.
-function addDomainUrl(serverId: string, v: DomainFormValue): string {
-  const qs = new URLSearchParams();
-  qs.set("host", v.host);
-  if (v.upstream) qs.set("upstream", v.upstream);
-  if (v.aliases.length) qs.set("aliases", v.aliases.join(","));
-  if (v.email) qs.set("email", v.email);
-  if (v.staging) qs.set("staging", "1");
-  return `/api/servers/${serverId}/domains/add?${qs.toString()}`;
+type DomainStream =
+  | { server: ServerView; mode: "add"; value: DomainFormValue; deployment?: Deployment }
+  | { server: ServerView; mode: "remove"; host: string; deployment?: Deployment };
+
+// deploymentRef is the owner/repo/environment a deployment's routes are keyed by.
+function deploymentRef(d: Deployment) {
+  const [owner, repo] = splitRepo(d.repo);
+  return { owner, repo, environment: d.environment };
 }
 
-function removeDomainUrl(serverId: string, host: string): string {
-  return `/api/servers/${serverId}/domains/remove?host=${encodeURIComponent(host)}`;
+// domainStreamUrl picks the route a domain change streams from: the
+// deployment's own (a POST) when it came from a deployment, otherwise the admin
+// server route (an EventSource GET).
+function domainStreamUrl(t: DomainStream): string {
+  if (t.deployment) {
+    const base = `/api/deployments/${deploymentPath(deploymentRef(t.deployment))}/domains`;
+    return t.mode === "add" ? base : `${base}/remove`;
+  }
+  if (t.mode === "remove") return `/api/servers/${t.server.id}/domains/remove?host=${encodeURIComponent(t.host)}`;
+  const qs = new URLSearchParams();
+  qs.set("host", t.value.host);
+  if (t.value.upstream) qs.set("upstream", t.value.upstream);
+  if (t.value.aliases.length) qs.set("aliases", t.value.aliases.join(","));
+  if (t.value.email) qs.set("email", t.value.email);
+  if (t.value.staging) qs.set("staging", "1");
+  return `/api/servers/${t.server.id}/domains/add?${qs.toString()}`;
+}
+
+// domainStreamBody is the POST body for a deployment's domain change; undefined
+// keeps StreamLog in GET mode for the admin server route.
+function domainStreamBody(t: DomainStream): unknown {
+  if (!t.deployment) return undefined;
+  if (t.mode === "remove") return { host: t.host };
+  return {
+    host: t.value.host,
+    aliases: t.value.aliases,
+    email: t.value.email,
+    staging: t.value.staging,
+    upstream: t.value.upstream,
+  };
 }
 
 // Splits an "owner/repo" string into its parts for the run-steps fetch.

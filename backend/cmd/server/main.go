@@ -104,13 +104,14 @@ func run() error {
 	serverSvc := usecase.NewServerService(serverStore, sshClient, sshClient, sshClient, sshClient, sshClient, sshClient, keyStore)
 	serverPortSvc := usecase.NewServerPortService(serverStore, keyStore, sshClient, deploymentStore)
 	serverMetricsSvc := usecase.NewServerMetricsService(serverStore, keyStore, sshClient)
-	serverLogsSvc := usecase.NewServerLogsService(serverStore, keyStore, sshClient)
+	serverLogsSvc := usecase.NewServerLogsService(serverStore, keyStore, deploymentStore, sshClient)
 	// Uptime Kuma has no public HTTP setup endpoint, so berth generates a
 	// fresh admin credential pair, seeds it into UK's SQLite from inside the
 	// container, and persists it in the vault so the dashboard panel can
 	// surface it the next time the page loads.
 	uptimeKumaAdminSvc := usecase.NewUptimeKumaAdminService(serverStore, keyStore, sshClient)
-	serversHandler := httpadapter.NewServersHandler(serverSvc, serverPortSvc, serverMetricsSvc, serverLogsSvc, uptimeKumaAdminSvc, accessSvc, logger)
+	deploymentDomainSvc := usecase.NewDeploymentDomainService(serverSvc, deploymentStore, deploymentStore, sshClient, sshClient)
+	serversHandler := httpadapter.NewServersHandler(serverSvc, serverPortSvc, serverMetricsSvc, serverLogsSvc, deploymentDomainSvc, uptimeKumaAdminSvc, accessSvc, logger)
 
 	// Compose the deploy flow: commit the workflow + deploy.sh and provision the
 	// environment/secrets (all github), reading the server record (JSON store)
@@ -145,7 +146,7 @@ func run() error {
 	// on its server (vault key), github removes the committed deploy workflow +
 	// deploy.sh from the repo (vault token), and the SQLite store then forgets
 	// its tracking. Teardown is best-effort and logged.
-	monitorSvc := usecase.NewMonitorService(deploymentStore, deploymentStore, deploymentStore, app, ghClient, serverStore, keyStore, sshClient, ghClient, ghClient, ghClient, deploymentStore, deployLocker, logger)
+	monitorSvc := usecase.NewMonitorService(deploymentStore, deploymentStore, deploymentStore, app, ghClient, serverStore, keyStore, sshClient, ghClient, ghClient, ghClient, deployLocker, logger)
 	// Rollback and redeploy run SSH-direct rather than through Actions: recovery
 	// should not depend on GitHub being reachable and a runner being free, which
 	// is exactly when you least want another moving part.

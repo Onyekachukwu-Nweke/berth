@@ -37,16 +37,29 @@ function previewQuery(v: DomainFormValue): string {
 // fetchDomainPreview asks the backend to render a domain's nginx config and
 // setup script. No side effects. On a backend or validation error it returns
 // { error } so the gate can say why the steps can't be shown yet.
+//
+// With a deployment it previews through that deployment's own route (open to
+// anyone who can read the repo); without one, through the admin server route.
 export async function fetchDomainPreview(
   v: DomainFormValue,
   serverId: string,
   signal?: AbortSignal,
+  deployment?: { owner: string; repo: string; environment: string },
 ): Promise<DomainPreview | { error: string }> {
-  const resp = await fetch(`/api/servers/domains/preview?${previewQuery(v)}&server=${encodeURIComponent(serverId)}`, {
+  const url = deployment
+    ? `/api/deployments/${deploymentPath(deployment)}/domains/preview?${previewQuery(v)}`
+    : `/api/servers/domains/preview?${previewQuery(v)}&server=${encodeURIComponent(serverId)}`;
+  const resp = await fetch(url, {
     cache: "no-store",
     signal,
   });
   const data = (await resp.json()) as DomainPreview | { error?: string };
   if (!resp.ok) return { error: ("error" in data && data.error) || "preview failed" };
   return data as DomainPreview;
+}
+
+// deploymentPath is the encoded owner/repo/environment segment of a deployment's
+// API routes.
+export function deploymentPath(d: { owner: string; repo: string; environment: string }): string {
+  return [d.owner, d.repo, d.environment].map(encodeURIComponent).join("/");
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -233,16 +232,18 @@ type DeploymentStatus struct {
 	// one is configured, otherwise the server's IP and the app's deploy port.
 	// Empty when the app's address cannot be derived.
 	LiveURL string `json:"liveUrl"`
-	// Port is the deployment's primary published host port, used by the UI to
-	// scope custom domains to this environment (only domains whose upstream
-	// matches show on its card). Zero when no port was configured.
-	Port       int           `json:"port"`
-	ServerID   string        `json:"serverId"`
-	Status     string        `json:"status"` // live | idle | failing
-	LastDeploy string        `json:"lastDeploy"`
-	Runs       []RunView     `json:"runs"`
-	Deploys    int           `json:"deploys"`  // total times deployed (from the tracking log)
-	Timeline   []ReleaseView `json:"timeline"` // recent releases, newest first
+	// Port is the deployment's primary published host port. Zero when no port
+	// was configured.
+	Port int `json:"port"`
+	// DeploymentID is the deployment's server-side identity. A domain tagged
+	// with it is this deployment's, which is how the UI lists its domains.
+	DeploymentID string        `json:"deploymentId"`
+	ServerID     string        `json:"serverId"`
+	Status       string        `json:"status"` // live | idle | failing
+	LastDeploy   string        `json:"lastDeploy"`
+	Runs         []RunView     `json:"runs"`
+	Deploys      int           `json:"deploys"`  // total times deployed (from the tracking log)
+	Timeline     []ReleaseView `json:"timeline"` // recent releases, newest first
 	// Locked is true while a deploy to this target is in flight (the local deploy
 	// lock is held); LockedSince is a relative time like "2m ago". The UI shows a
 	// lock indicator and offers a "clear stuck lock" action.
@@ -280,7 +281,6 @@ type MonitorService struct {
 	repoFiles   RepoFileDeleter
 	repoEnvs    RepoEnvironmentDeleter
 	repoKeys    RepoKeyDeleter
-	ports       DeploymentPortSetter
 	locker      *DeployLocker
 	log         *slog.Logger
 }
@@ -295,11 +295,11 @@ type MonitorService struct {
 // Together they undo everything the deploy created on GitHub. The deleter then
 // forgets berth's tracking. locker is the shared deploy lock, read to surface
 // lock state and cleared by the recovery action.
-func NewMonitorService(deployments DeploymentStore, releases ReleaseReader, deleter DeploymentDeleter, tokens RepoTokens, runs WorkflowRunLister, servers ServerStore, vault SecretVault, purger AppPurger, repoFiles RepoFileDeleter, repoEnvs RepoEnvironmentDeleter, repoKeys RepoKeyDeleter, ports DeploymentPortSetter, locker *DeployLocker, log *slog.Logger) *MonitorService {
+func NewMonitorService(deployments DeploymentStore, releases ReleaseReader, deleter DeploymentDeleter, tokens RepoTokens, runs WorkflowRunLister, servers ServerStore, vault SecretVault, purger AppPurger, repoFiles RepoFileDeleter, repoEnvs RepoEnvironmentDeleter, repoKeys RepoKeyDeleter, locker *DeployLocker, log *slog.Logger) *MonitorService {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &MonitorService{deployments: deployments, releases: releases, deleter: deleter, tokens: tokens, runs: runs, servers: servers, vault: vault, purger: purger, repoFiles: repoFiles, repoEnvs: repoEnvs, repoKeys: repoKeys, ports: ports, locker: locker, log: log}
+	return &MonitorService{deployments: deployments, releases: releases, deleter: deleter, tokens: tokens, runs: runs, servers: servers, vault: vault, purger: purger, repoFiles: repoFiles, repoEnvs: repoEnvs, repoKeys: repoKeys, locker: locker, log: log}
 }
 
 // ClearLock force-releases the deploy lock for a deployment (owner, repo,
@@ -307,22 +307,6 @@ func NewMonitorService(deployments DeploymentStore, releases ReleaseReader, dele
 // lock was actually held.
 func (s *MonitorService) ClearLock(owner, repo, environment string) bool {
 	return s.locker.Clear(lockKey(owner, repo, environment))
-}
-
-// SetPort records the published port for the deployment identified by its full
-// identity (owner, repo, environment). It is how a domain attached after deploy
-// tells berth which port the app serves on, so the domain associates with the
-// deployment. ErrDeploymentNotFound when no such deployment exists (including if
-// it vanished between the store write and now).
-func (s *MonitorService) SetPort(owner, repo, environment string, port int) error {
-	updated, err := s.ports.SetPort(owner, repo, environment, port)
-	if err != nil {
-		return fmt.Errorf("set deployment port: %w", err)
-	}
-	if !updated {
-		return ErrDeploymentNotFound
-	}
-	return nil
 }
 
 // Delete tears a deployment down by its identity (owner, repo, environment): it
@@ -608,19 +592,20 @@ func (s *MonitorService) History(ctx context.Context, keep func(owner, repo stri
 // derive the live app URL.
 func buildStatus(d Deployment, server Server, runs []WorkflowRun, releases []Release, deploys int) DeploymentStatus {
 	st := DeploymentStatus{
-		App:         d.App,
-		Repo:        d.Owner + "/" + d.Repo,
-		Branch:      d.Branch,
-		Environment: d.Environment,
-		ServerID:    d.ServerID,
-		WorkflowURL: fmt.Sprintf("https://github.com/%s/%s/actions/workflows/%s", d.Owner, d.Repo, d.WorkflowFile),
-		LiveURL:     liveURL(server, d.Port),
-		Port:        d.Port,
-		Status:      "idle",
-		LastDeploy:  "n/a",
-		Runs:        make([]RunView, 0, len(runs)),
-		Deploys:     deploys,
-		Timeline:    make([]ReleaseView, 0, len(releases)),
+		App:          d.App,
+		Repo:         d.Owner + "/" + d.Repo,
+		Branch:       d.Branch,
+		Environment:  d.Environment,
+		ServerID:     d.ServerID,
+		DeploymentID: DeploymentIDFor(d),
+		WorkflowURL:  fmt.Sprintf("https://github.com/%s/%s/actions/workflows/%s", d.Owner, d.Repo, d.WorkflowFile),
+		LiveURL:      liveURL(server, d),
+		Port:         d.Port,
+		Status:       "idle",
+		LastDeploy:   "n/a",
+		Runs:         make([]RunView, 0, len(runs)),
+		Deploys:      deploys,
+		Timeline:     make([]ReleaseView, 0, len(releases)),
 	}
 	// Index runs by their head SHA so each stored release can be joined to the
 	// run that built it and pick up the run's live status and URL.
@@ -686,33 +671,16 @@ func commitURL(owner, repo, sha string) string {
 // app's port. The port is taken from a domain's upstream when one is set;
 // absent that it is unknown, so it is omitted (a plain host URL). It returns ""
 // when the server (and so its address) is unknown.
-func liveURL(server Server, port int) string {
-	// Prefer the domain that fronts THIS deployment — the one whose nginx upstream
-	// is the deployment's published port — not just the server's first domain
-	// (a server can host several deployments, each with its own domain).
-	if d, ok := domainForPort(server, port); ok {
+func liveURL(server Server, dep Deployment) string {
+	// Prefer the domain that fronts THIS deployment, not just the server's first
+	// domain (a server can host several deployments, each with its own domain).
+	if d, ok := domainFor(server, dep); ok {
 		return "https://" + d.Host
 	}
 	if server.IP == "" {
 		return ""
 	}
 	return "http://" + server.IP
-}
-
-// domainForPort returns the server domain whose nginx upstream is port, so a
-// deployment is matched to its own domain. No match (including port 0, meaning
-// the deployment has no recorded port) returns ok=false.
-func domainForPort(server Server, port int) (Domain, bool) {
-	if port <= 0 {
-		return Domain{}, false
-	}
-	want := strconv.Itoa(port)
-	for _, d := range server.Domains {
-		if d.Upstream == want {
-			return d, true
-		}
-	}
-	return Domain{}, false
 }
 
 // runStatus collapses GitHub's status+conclusion into the UI's three states.

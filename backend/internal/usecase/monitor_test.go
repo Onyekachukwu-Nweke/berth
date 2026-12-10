@@ -96,7 +96,7 @@ func TestMonitorHistory_EnrichesWithRuns(t *testing.T) {
 	}}
 	servers := newMemServerStore()
 	_ = servers.Save(Server{ID: "s1", IP: "203.0.113.7"})
-	svc := NewMonitorService(deps, releases, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, runs, servers, newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
+	svc := NewMonitorService(deps, releases, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, runs, servers, newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 
 	got, err := svc.History(context.Background(), nil)
 	if err != nil {
@@ -152,7 +152,7 @@ func TestMonitorHistory_SurfacesDeployLockAndClears(t *testing.T) {
 	}}
 	locker := NewDeployLocker()
 	locker.TryAcquire(lockKey("acme", "shop", "production")) // a deploy to this environment is in flight
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, locker, nil)
+	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, locker, nil)
 
 	got, err := svc.History(context.Background(), nil)
 	if err != nil {
@@ -186,35 +186,43 @@ func TestLiveURL_MatchesDeploymentsOwnDomain(t *testing.T) {
 		{Host: "other.example.com", Upstream: "8080"},
 		{Host: "meals.example.com", Upstream: "9090"},
 	}}
-	if got := liveURL(server, 9090); got != "https://meals.example.com" {
+	if got := liveURL(server, Deployment{DeploymentID: "mtb-meals", Port: 9090}); got != "https://meals.example.com" {
 		t.Errorf("liveURL(port 9090) = %q, want its own domain", got)
 	}
-	// A deployment with no recorded port (0) claims no domain — falls back to IP,
-	// rather than borrowing the server's first domain.
-	if got := liveURL(server, 0); got != "http://203.0.113.7" {
+	// A deployment with no recorded port (0) claims no untagged domain — falls
+	// back to IP, rather than borrowing the server's first domain.
+	if got := liveURL(server, Deployment{DeploymentID: "mtb-meals"}); got != "http://203.0.113.7" {
 		t.Errorf("liveURL(port 0) = %q, want the server IP fallback", got)
 	}
 }
 
-func TestMonitorSetPort_RecordsPortForAppEnvironment(t *testing.T) {
-	deps := &fakeDeploymentStore{saved: []Deployment{
-		{App: "shop", Owner: "acme", Repo: "shop", Environment: "production", ServerID: "s1"},
+// A tagged domain belongs to its deployment whatever the recorded ports say:
+// pointing a deployment's port at another app's never borrows that app's
+// domain, and a tagged domain is preferred over an untagged one on the port.
+func TestDomainFor_TagDecidesOwnership(t *testing.T) {
+	server := Server{IP: "203.0.113.7", Domains: []Domain{
+		{Host: "bank.example.com", Upstream: "8080", Deployment: "mtb-bank"},
+		{Host: "old-shop.example.com", Upstream: "3000"},
+		{Host: "shop.example.com", Upstream: "3000", Deployment: "mtb-shop"},
 	}}
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
-
-	if err := svc.SetPort("acme", "shop", "production", 8010); err != nil {
-		t.Fatalf("SetPort: %v", err)
+	shop := Deployment{DeploymentID: "mtb-shop", Port: 3000}
+	if d, ok := domainFor(server, shop); !ok || d.Host != "shop.example.com" {
+		t.Errorf("domainFor(shop) = %q, %v; want its tagged domain", d.Host, ok)
 	}
-	if deps.saved[0].Port != 8010 {
-		t.Errorf("recorded port = %d, want 8010", deps.saved[0].Port)
+	if !domainBelongsTo(server.Domains[1], shop) {
+		t.Error("an untagged domain on the deployment's port should still be its own")
 	}
-	if err := svc.SetPort("acme", "shop", "staging", 8010); !errors.Is(err, ErrDeploymentNotFound) {
-		t.Errorf("SetPort for a missing environment = %v, want ErrDeploymentNotFound", err)
+	squatter := Deployment{DeploymentID: "mtb-shop", Port: 8080}
+	if _, ok := domainFor(Server{Domains: server.Domains[:1]}, squatter); ok {
+		t.Error("another deployment's tagged domain must not match by port")
+	}
+	if d, ok := domainFor(server, Deployment{DeploymentID: "mtb-other"}); ok {
+		t.Errorf("an unrelated portless deployment claimed %q", d.Host)
 	}
 }
 
 func TestMonitorHistory_EmptyWithoutDeployments(t *testing.T) {
-	svc := NewMonitorService(&fakeDeploymentStore{}, fakeReleaseReader{}, &fakeDeploymentStore{}, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, &fakeDeploymentStore{}, NewDeployLocker(), nil)
+	svc := NewMonitorService(&fakeDeploymentStore{}, fakeReleaseReader{}, &fakeDeploymentStore{}, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 	got, err := svc.History(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("History: %v", err)
@@ -228,7 +236,7 @@ func TestMonitorHistory_EmptyWithoutDeployments(t *testing.T) {
 // lists, just without its Actions runs.
 func TestMonitorHistory_AppNotInstalledStillLists(t *testing.T) {
 	deps := &fakeDeploymentStore{saved: []Deployment{{Owner: "a", Repo: "r", Branch: "main"}}}
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadErr: ErrNotConnected}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
+	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadErr: ErrNotConnected}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 	got, err := svc.History(context.Background(), nil)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("History = %d items, %v; want the deployment listed", len(got), err)
@@ -241,7 +249,7 @@ func TestMonitorHistory_FiltersByRepo(t *testing.T) {
 		{Owner: "acme", Repo: "shop", Branch: "main", Environment: "production"},
 		{Owner: "globex", Repo: "api", Branch: "main", Environment: "production"},
 	}}
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
+	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 	got, err := svc.History(context.Background(), func(owner, _ string) bool { return owner == "acme" })
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +269,7 @@ func TestMonitorDelete_TearsDownContainerWorkflowAndRecord(t *testing.T) {
 	_ = vault.SaveSecret(privateKeyKey("s1"), "KEY-PEM")
 	teardown := &fakeContainerTeardown{}
 	files := &fakeRepoFileDeleter{}
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, servers, vault, teardown, files, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
+	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, servers, vault, teardown, files, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 
 	if err := svc.Delete(context.Background(), "acme", "shop", "production", DeleteOptions{}, io.Discard); err != nil {
 		t.Fatalf("Delete: %v", err)
@@ -295,7 +303,7 @@ func TestMonitorDelete_TearsDownContainerWorkflowAndRecord(t *testing.T) {
 
 func TestMonitorDelete_NotFound(t *testing.T) {
 	deps := &fakeDeploymentStore{}
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
+	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 	if err := svc.Delete(context.Background(), "acme", "shop", "missing", DeleteOptions{}, io.Discard); !errors.Is(err, ErrDeploymentNotFound) {
 		t.Fatalf("want ErrDeploymentNotFound, got %v", err)
 	}
@@ -313,7 +321,7 @@ func TestMonitorDelete_RemovesRecordEvenWhenTeardownFails(t *testing.T) {
 	// still be removed so the user is never stuck.
 	teardown := &fakeContainerTeardown{err: errors.New("ssh down")}
 	files := &fakeRepoFileDeleter{err: errors.New("github down")}
-	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, servers, vault, teardown, files, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, NewDeployLocker(), nil)
+	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "tok"}}, fakeRunLister{}, servers, vault, teardown, files, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, NewDeployLocker(), nil)
 
 	if err := svc.Delete(context.Background(), "acme", "shop", "production", DeleteOptions{}, io.Discard); err != nil {
 		t.Fatalf("Delete should succeed despite soft teardown failures, got %v", err)
@@ -345,7 +353,7 @@ func TestDelete_KeepsSharedResourcesWhileASiblingEnvironmentExists(t *testing.T)
 	purger := &fakeContainerTeardown{}
 	keys := &fakeRepoKeyDeleter{}
 	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "t"}},
-		fakeRunLister{}, servers, vault, purger, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, keys, deps,
+		fakeRunLister{}, servers, vault, purger, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, keys,
 		NewDeployLocker(), testLogger())
 
 	if err := svc.Delete(context.Background(), "acme", "shop", "production", DeleteOptions{}, io.Discard); err != nil {
@@ -386,7 +394,7 @@ func TestDelete_RemovesSharedResourcesForTheLastEnvironment(t *testing.T) {
 	purger := &fakeContainerTeardown{}
 	keys := &fakeRepoKeyDeleter{}
 	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "t"}},
-		fakeRunLister{}, servers, vault, purger, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, keys, deps,
+		fakeRunLister{}, servers, vault, purger, &fakeRepoFileDeleter{}, &fakeRepoEnvDeleter{}, keys,
 		NewDeployLocker(), testLogger())
 
 	if err := svc.Delete(context.Background(), "acme", "shop", "production", DeleteOptions{}, io.Discard); err != nil {
@@ -414,7 +422,7 @@ func TestDelete_DisablesTheTriggerBeforeTouchingTheServer(t *testing.T) {
 
 	order := &orderRecorder{}
 	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "t"}},
-		fakeRunLister{}, servers, vault, order, order, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps,
+		fakeRunLister{}, servers, vault, order, order, &fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{},
 		NewDeployLocker(), testLogger())
 
 	if err := svc.Delete(context.Background(), "acme", "shop", "production", DeleteOptions{}, io.Discard); err != nil {
@@ -448,7 +456,7 @@ func TestDelete_HoldsTheDeployLock(t *testing.T) {
 	locker := NewDeployLocker()
 	svc := NewMonitorService(deps, fakeReleaseReader{}, deps, &fakeStore{loadTok: Token{AccessToken: "t"}},
 		fakeRunLister{}, newMemServerStore(), newFakeVault(), &fakeContainerTeardown{}, &fakeRepoFileDeleter{},
-		&fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, deps, locker, testLogger())
+		&fakeRepoEnvDeleter{}, &fakeRepoKeyDeleter{}, locker, testLogger())
 
 	locker.TryAcquire(lockKey("acme", "shop", "production"))
 	err := svc.Delete(context.Background(), "acme", "shop", "production", DeleteOptions{}, io.Discard)

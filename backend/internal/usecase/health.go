@@ -121,7 +121,7 @@ func probeURL(server Server, dep Deployment) (url, target string) {
 	// Prefer THIS deployment's own domain (the one whose nginx upstream is the
 	// deployment's port), so health follows the real visitor path — not just the
 	// server's first domain, which may front a different deployment.
-	if d, ok := domainForPort(server, dep.Port); ok {
+	if d, ok := domainFor(server, dep); ok {
 		return "https://" + d.Host, d.Host
 	}
 	if dep.Port > 0 {

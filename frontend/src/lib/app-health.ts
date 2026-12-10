@@ -70,26 +70,3 @@ export async function clearDeployLock(owner: string, repo: string, environment: 
     return false;
   }
 }
-
-// setDeploymentPort records the app's published port on a deployment, so a
-// domain attached to it (which proxies to that port) associates with the
-// deployment. Called after a domain is added. Returns false on any failure so the
-// caller can surface it (the domain is live but not yet associated).
-export async function setDeploymentPort(
-  owner: string,
-  repo: string,
-  environment: string,
-  port: number,
-): Promise<boolean> {
-  if (!owner || !repo || !environment || !Number.isFinite(port) || port < 1) return false;
-  try {
-    const resp = await fetch(`${deploymentPath(owner, repo, environment)}/port`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ port }),
-    });
-    return resp.ok;
-  } catch {
-    return false;
-  }
-}

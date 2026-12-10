@@ -104,7 +104,7 @@ func run() error {
 	serverSvc := usecase.NewServerService(serverStore, sshClient, sshClient, sshClient, sshClient, sshClient, sshClient, keyStore)
 	serverPortSvc := usecase.NewServerPortService(serverStore, keyStore, sshClient, deploymentStore)
 	serverMetricsSvc := usecase.NewServerMetricsService(serverStore, keyStore, sshClient)
-	serverLogsSvc := usecase.NewServerLogsService(serverStore, keyStore, sshClient)
+	serverLogsSvc := usecase.NewServerLogsService(serverStore, keyStore, deploymentStore, sshClient)
 	// Uptime Kuma has no public HTTP setup endpoint, so berth generates a
 	// fresh admin credential pair, seeds it into UK's SQLite from inside the
 	// container, and persists it in the vault so the dashboard panel can

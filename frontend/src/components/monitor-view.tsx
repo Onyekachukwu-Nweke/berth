@@ -38,7 +38,7 @@ import {
   fetchRunSteps,
   runActive,
 } from "@/lib/run-steps";
-import { isLogHeader, logHeaderName, splitLogTimestamp, formatLogTimestamp, fetchServerLogs } from "@/lib/server-logs";
+import { splitLogTimestamp, formatLogTimestamp, fetchDeploymentLogs, fetchServerLogs, type ContainerLog } from "@/lib/server-logs";
 import { classifyJobLogLine, fetchJobLogs } from "@/lib/job-logs";
 import { type DomainPreview, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
 import { type DashboardTool, installedDashboards } from "@/lib/dashboards";
@@ -1071,8 +1071,18 @@ function ExpandedCard({
           </div>
         )}
 
-        {/* container logs (server-scoped; follows the selected env's server) */}
-        {tab === "logs" && <LogsViewer serverId={d.serverId} ready={Boolean(server)} active />}
+        {/* container logs: this deployment's own containers; admins can widen
+            to everything running on the server. */}
+        {tab === "logs" && (
+          <LogsViewer
+            owner={owner}
+            repo={repo}
+            environment={d.environment}
+            serverId={d.serverId}
+            ready={Boolean(server)}
+            isAdmin={isAdmin}
+          />
+        )}
 
         {/* per-environment GitHub Actions secrets: names + updated times (values
             are write-only), managed classification, .env.example gaps, compare. */}
@@ -2047,113 +2057,125 @@ function JobLogLines({ lines }: { lines: string[] | null }) {
   );
 }
 
-// LogsViewer fetches and shows the open server's running container logs in a
-// dark, scrollable terminal panel, with a refresh control and an empty state.
-function LogsViewer({ serverId, ready, active }: { serverId: string; ready: boolean; active: boolean }) {
-  // null = not read yet (shows "reading…"); [] = read, but no logs.
-  const [lines, setLines] = useState<string[] | null>(null);
-  // Tracks an in-flight refresh triggered from the button (an event handler).
+// LogsViewer shows container logs in a dark, scrollable terminal panel. By
+// default it reads only this deployment's containers (its app and whatever its
+// compose file runs beside it), labelled by service. Admins can switch to the
+// whole server, where berth's containers read "<repo> · <env> · <service>" and
+// anything berth did not deploy is marked as such.
+function LogsViewer({
+  owner,
+  repo,
+  environment,
+  serverId,
+  ready,
+  isAdmin,
+}: {
+  owner: string;
+  repo: string;
+  environment: string;
+  serverId: string;
+  ready: boolean;
+  isAdmin: boolean;
+}) {
+  type Scope = "deployment" | "server";
+  const [scope, setScope] = useState<Scope>("deployment");
+  // null = not read yet (shows "reading…"); [] = read, but nothing found.
+  const [containers, setContainers] = useState<ContainerLog[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  // The picked service chip: "" = all containers, otherwise the container name
-  // (which on a compose stack is "<project>-<service>-<index>"). One container
-  // per chip in the row above the log body, so the operator can zoom into the
-  // app's own service instead of reading every line a compose stack prints.
-  const [pickedService, setPickedService] = useState<string>("");
+  // The picked container's docker name; "" shows them all, each under its label.
+  const [picked, setPicked] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Read once the section is open (not just the card), so collapsed logs do not
-  // pull over SSH until the operator expands them. setState only happens once
-  // the fetch resolves, so the effect never sets state synchronously.
+  const load = useCallback(
+    (which: Scope, signal?: AbortSignal) =>
+      which === "server"
+        ? fetchServerLogs(serverId, 200, signal)
+        : fetchDeploymentLogs(owner, repo, environment, 200, signal),
+    [owner, repo, environment, serverId],
+  );
+
+  // Read when nothing is loaded for the current scope. setState only happens
+  // once the fetch resolves, so the effect never sets state synchronously.
   useEffect(() => {
-    if (!serverId || !active || lines !== null) return;
+    if (!ready || containers !== null) return;
     const ctrl = new AbortController();
-    fetchServerLogs(serverId, 200, ctrl.signal).then((res) => {
-      if (!ctrl.signal.aborted) setLines(res?.lines ?? []);
+    load(scope, ctrl.signal).then((res) => {
+      if (!ctrl.signal.aborted) setContainers(res ?? []);
     });
     return () => ctrl.abort();
-  }, [serverId, active, lines]);
+  }, [ready, containers, scope, load]);
 
-  // Manual refresh from the button (an event handler, not an effect).
   async function refresh() {
-    if (!serverId || refreshing) return;
+    if (!ready || refreshing) return;
     setRefreshing(true);
-    const res = await fetchServerLogs(serverId, 200);
-    setLines(res?.lines ?? []);
+    const res = await load(scope);
+    setContainers(res ?? []);
     setRefreshing(false);
+  }
+
+  function switchScope(next: Scope) {
+    if (next === scope) return;
+    setScope(next);
+    setPicked("");
+    setContainers(null);
   }
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [lines, pickedService]);
+  }, [containers, picked]);
 
-  // Containers found in the log output, in the order they first appear. The
-  // chip row below lets the operator filter to one service's lines (the app's
-  // own output, instead of every container in the compose stack).
-  const containers: string[] = [];
-  if (lines) {
-    for (const line of lines) {
-      if (isLogHeader(line)) {
-        const name = logHeaderName(line);
-        if (!containers.includes(name)) containers.push(name);
-      }
-    }
-  }
-
-  // Filter lines to the picked container's group: include the header itself
-  // plus every line up to the next header. With no pick, show everything.
-  const visibleLines: string[] = [];
-  if (lines) {
-    let inPicked = pickedService === "";
-    for (const line of lines) {
-      if (isLogHeader(line)) {
-        inPicked = pickedService === "" || logHeaderName(line) === pickedService;
-      }
-      if (inPicked) visibleLines.push(line);
-    }
-  }
+  const shown = (containers ?? []).filter((c) => picked === "" || c.name === picked);
+  const pickedLabel = containers?.find((c) => c.name === picked)?.label ?? "";
+  const chip = (active: boolean) =>
+    `rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
+      active ? "bg-surface-hover text-cream" : "text-muted hover:bg-surface-2 hover:text-cream"
+    }`;
 
   return (
     <div className="mt-4 overflow-hidden rounded-lg border border-line bg-black/40">
-      <div className="flex items-center justify-between border-b border-line px-5 py-3">
+      <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
         <span className="flex items-center gap-2 text-[12.5px] text-muted">
-          <Terminal className="text-faint" /> {pickedService === "" ? "running containers" : pickedService}{" "}· last 200 lines
+          <Terminal className="text-faint" />{" "}
+          {picked !== "" ? pickedLabel : scope === "server" ? "every container on this server" : "this deployment"}{" "}
+          · last 200 lines
         </span>
-        <button
-          onClick={() => void refresh()}
-          disabled={refreshing || !ready}
-          className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] text-cream transition-colors hover:bg-surface-hover disabled:opacity-50"
-        >
-          <Refresh className={refreshing ? "animate-spin" : ""} /> {refreshing ? "reading…" : "refresh"}
-        </button>
+        <span className="flex items-center gap-2">
+          {isAdmin && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface p-1">
+              <button onClick={() => switchScope("deployment")} className={chip(scope === "deployment")}>
+                deployment
+              </button>
+              <button onClick={() => switchScope("server")} className={chip(scope === "server")}>
+                whole server
+              </button>
+            </span>
+          )}
+          <button
+            onClick={() => void refresh()}
+            disabled={refreshing || !ready}
+            className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] text-cream transition-colors hover:bg-surface-hover disabled:opacity-50"
+          >
+            <Refresh className={refreshing ? "animate-spin" : ""} /> {refreshing ? "reading…" : "refresh"}
+          </button>
+        </span>
       </div>
-      {/* Service chips: "all" + each running container. Same segmented-control
-          pattern as the home page filter chips, so an operator can switch from
-          the full container stack to one service's lines and back. */}
-      {containers.length > 1 && (
+      {/* Container chips: "all" plus one per container, by readable label. */}
+      {containers && containers.length > 1 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-5 py-3">
-          <span className="text-[11px] font-medium text-muted">log</span>
+          <span className="text-[11px] font-medium text-muted">{scope === "server" ? "container" : "service"}</span>
           <span className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface p-1">
-            <button
-              onClick={() => setPickedService("")}
-              className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
-                pickedService === ""
-                  ? "bg-surface-hover text-cream"
-                  : "text-muted hover:bg-surface-2 hover:text-cream"
-              }`}
-            >
-              every container
+            <button onClick={() => setPicked("")} className={chip(picked === "")}>
+              all
             </button>
-            {containers.map((name) => (
+            {containers.map((c) => (
               <button
-                key={name}
-                onClick={() => setPickedService(name)}
-                className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
-                  pickedService === name
-                    ? "bg-surface-hover text-cream"
-                    : "text-muted hover:bg-surface-2 hover:text-cream"
-                }`}
+                key={c.name}
+                onClick={() => setPicked(c.name)}
+                title={c.managed ? c.name : `${c.name} · not deployed by berth`}
+                className={chip(picked === c.name)}
               >
-                {name}
+                <span className={c.managed ? "" : "italic"}>{c.label}</span>
+                {c.state !== "running" && <span className="ml-1.5 text-[10.5px] text-faint">{c.state}</span>}
               </button>
             ))}
           </span>
@@ -2165,35 +2187,41 @@ function LogsViewer({ serverId, ready, active }: { serverId: string; ready: bool
       >
         {!ready ? (
           <p className="text-muted">this server is not set up yet, so it has no container logs.</p>
-        ) : lines === null ? (
+        ) : containers === null ? (
           <p className="text-muted">reading container logs…</p>
-        ) : lines.length === 0 ? (
-          <p className="text-muted">no logs yet. once a container is running its output shows here.</p>
-        ) : visibleLines.length === 0 ? (
-          <p className="text-muted">no lines for {pickedService} yet.</p>
+        ) : containers.length === 0 ? (
+          <p className="text-muted">
+            {scope === "server"
+              ? "nothing is running on this server."
+              : "no containers found for this deployment yet. once it has deployed, its output shows here."}
+          </p>
         ) : (
-          visibleLines.map((line, i) => {
-            if (isLogHeader(line)) {
-              // When the operator has zoomed in on one service, the header
-              // becomes redundant (the chip already names it), so it is
-              // suppressed and only the lines below it render.
-              if (pickedService !== "") return null;
-              return (
-                <p key={i} className="mt-3 first:mt-0 text-[11px] font-semibold text-cream">
-                  {logHeaderName(line)}
+          shown.map((c) => (
+            <div key={c.name} className="mt-3 first:mt-0">
+              {picked === "" && (
+                <p className="text-[11px] font-semibold text-cream" title={c.name}>
+                  {c.label}
+                  {c.state !== "running" && <span className="ml-2 font-normal text-faint">{c.state}</span>}
+                  {!c.managed && <span className="ml-2 font-normal text-faint">not deployed by berth</span>}
                 </p>
-              );
-            }
-            const { ts, text } = splitLogTimestamp(line);
-            return (
-              <p key={i} className="whitespace-pre-wrap break-words text-body">
-                {ts && (
-                  <span className="mr-3 select-none font-semibold text-cream">{formatLogTimestamp(ts)}</span>
-                )}
-                {text}
-              </p>
-            );
-          })
+              )}
+              {c.lines.length === 0 ? (
+                <p className="text-muted">no output yet.</p>
+              ) : (
+                c.lines.map((line, i) => {
+                  const { ts, text } = splitLogTimestamp(line);
+                  return (
+                    <p key={i} className="whitespace-pre-wrap break-words text-body">
+                      {ts && (
+                        <span className="mr-3 select-none font-semibold text-cream">{formatLogTimestamp(ts)}</span>
+                      )}
+                      {text}
+                    </p>
+                  );
+                })
+              )}
+            </div>
+          ))
         )}
       </div>
     </div>

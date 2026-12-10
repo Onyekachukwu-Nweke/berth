@@ -57,7 +57,8 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("POST /api/servers", g.Admin(sv.Add))
 	mux.HandleFunc("GET /api/servers/{id}/setup", g.Admin(sv.Setup))
 	mux.HandleFunc("GET /api/servers/{id}/options", g.Admin(sv.ApplyOptions))
-	// A shared server's logs mix several clients' apps, so they stay admin-only.
+	// A shared server's logs mix several clients' apps, so they stay admin-only;
+	// everyone else reads their own deployment's logs (below).
 	mux.HandleFunc("GET /api/servers/{id}/logs", g.Admin(sv.Logs))
 	mux.HandleFunc("GET /api/servers/{id}/dashboard/uptime-kuma/admin", g.Admin(sv.UptimeKumaAdmin))
 	mux.HandleFunc("POST /api/servers/{id}/dashboard/uptime-kuma/admin/reset", g.Admin(sv.ResetUptimeKumaAdmin))
@@ -78,6 +79,7 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("GET /api/deployments", g.User(mon.Deployments))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/health", g.Repo(read, mon.Health))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/release", g.Repo(read, rel.State))
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/logs", g.Repo(read, sv.DeploymentLogs))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/secrets", g.Repo(read, sec.List))
 	mux.HandleFunc("PUT /api/deployments/{owner}/{repo}/{environment}/secrets", g.Repo(write, sec.Set))
 	mux.HandleFunc("DELETE /api/deployments/{owner}/{repo}/{environment}/secrets/{name}", g.Repo(write, sec.Delete))

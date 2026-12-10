@@ -105,20 +105,13 @@ func (h *ServersHandler) Metrics(w nethttp.ResponseWriter, r *nethttp.Request) {
 	h.writeJSON(w, nethttp.StatusOK, metrics)
 }
 
-// Logs reports the deployed app's recent container logs from a server, read
-// over SSH, so the monitor can show real output instead of pointing the
-// operator at the box. The optional ?tail= query bounds how many trailing lines
-// to return (default 200, capped at 1000). Not-found is 404.
+// Logs reports every running container's recent logs on a server, read over
+// SSH, each named for the deployment it belongs to. Admin-only: a shared server
+// mixes several clients' apps. The optional ?tail= query bounds how many
+// trailing lines per container (default 200, capped at 1000). Not-found is 404.
 func (h *ServersHandler) Logs(w nethttp.ResponseWriter, r *nethttp.Request) {
 	id := r.PathValue("id")
-	tail := 0
-	if raw := r.URL.Query().Get("tail"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			tail = n
-		}
-	}
-
-	lines, err := h.logs.Logs(r.Context(), id, tail)
+	containers, err := h.logs.Logs(r.Context(), id, tailOf(r))
 	if errors.Is(err, usecase.ErrServerNotFound) {
 		h.writeError(w, nethttp.StatusNotFound, "server not found")
 		return
@@ -128,7 +121,35 @@ func (h *ServersHandler) Logs(w nethttp.ResponseWriter, r *nethttp.Request) {
 		h.writeError(w, nethttp.StatusBadGateway, "could not read server logs")
 		return
 	}
-	h.writeJSON(w, nethttp.StatusOK, map[string][]string{"lines": lines})
+	h.writeJSON(w, nethttp.StatusOK, map[string]any{"containers": containers})
+}
+
+// DeploymentLogs reports the recent logs of one deployment's own containers:
+// its app and the services its compose file runs beside it, nothing else on the
+// server. Anyone who can read the repo may see them. ?tail= as for Logs.
+func (h *ServersHandler) DeploymentLogs(w nethttp.ResponseWriter, r *nethttp.Request) {
+	owner, repo, environment := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("environment")
+	containers, err := h.logs.DeploymentLogs(r.Context(), owner, repo, environment, tailOf(r))
+	if errors.Is(err, usecase.ErrDeploymentNotFound) {
+		h.writeError(w, nethttp.StatusNotFound, "deployment not found")
+		return
+	}
+	if errors.Is(err, usecase.ErrServerNotFound) {
+		h.writeError(w, nethttp.StatusNotFound, "server not found")
+		return
+	}
+	if err != nil {
+		h.log.Error("read deployment logs failed", "repo", owner+"/"+repo, "environment", environment, "err", err)
+		h.writeError(w, nethttp.StatusBadGateway, "could not read deployment logs")
+		return
+	}
+	h.writeJSON(w, nethttp.StatusOK, map[string]any{"containers": containers})
+}
+
+// tailOf reads ?tail=, zero when absent or not a number (the service defaults it).
+func tailOf(r *nethttp.Request) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	return n
 }
 
 // Ports reports the ports already listening on a server so the configure UI can

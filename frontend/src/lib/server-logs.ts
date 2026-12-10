@@ -1,43 +1,53 @@
-// A point-in-time read of a server's running container logs (from the Go backend
-// over SSH). Each running container's lines are grouped under a header line of
-// the form "==> <container> <==". Mirrors the backend /api/servers/{id}/logs
-// JSON. The monitor reads this on demand for the open deployment's server.
+// Container logs read from the Go backend over SSH, one entry per container.
+// Two views share this shape:
+//   /api/deployments/{owner}/{repo}/{environment}/logs: one deployment's own
+//     containers (its app plus what its compose file runs beside it), for
+//     anyone who can read the repo. Labels are service names ("app", "redis").
+//   /api/servers/{id}/logs: every running container on the box, admins only.
+//     Labels read "<repo> · <environment> · <service>"; containers berth did
+//     not deploy keep their docker name and have managed=false.
 
-export type ServerLogs = {
+export type ContainerLog = {
+  name: string; // docker name, e.g. mtb-2de2337640e1-app-1
+  label: string; // what people read
+  service?: string;
+  state: string; // running, exited, restarting, ...
+  managed: boolean;
+  owner?: string;
+  repo?: string;
+  environment?: string;
   lines: string[];
 };
 
-// fetchServerLogs reads a server's recent container logs. tail bounds how many
-// lines come back (backend default 200, capped at 1000). Returns null on any
-// failure (server not set up, unreachable) so the monitor shows an empty state.
-export async function fetchServerLogs(
-  serverId: string,
-  tail = 200,
-  signal?: AbortSignal,
-): Promise<ServerLogs | null> {
-  if (!serverId) return null;
+async function fetchContainers(url: string, signal?: AbortSignal): Promise<ContainerLog[] | null> {
   try {
-    const resp = await fetch(`/api/servers/${serverId}/logs?tail=${tail}`, {
-      cache: "no-store",
-      signal,
-    });
+    const resp = await fetch(url, { cache: "no-store", signal });
     if (!resp.ok) return null;
-    const data = (await resp.json()) as Partial<ServerLogs>;
-    return { lines: data.lines ?? [] };
+    const data = (await resp.json()) as { containers?: ContainerLog[] };
+    return (data.containers ?? []).map((c) => ({ ...c, lines: c.lines ?? [] }));
   } catch {
     return null;
   }
 }
 
-// isLogHeader reports whether a log line is a container group header
-// ("==> <container> <=="), so the viewer can style it as a section divider.
-export function isLogHeader(line: string): boolean {
-  return line.startsWith("==> ") && line.endsWith(" <==");
+// fetchDeploymentLogs reads one deployment's container logs. tail bounds lines
+// per container (backend default 200, capped at 1000). Null on any failure, so
+// the viewer shows an empty state.
+export function fetchDeploymentLogs(
+  owner: string,
+  repo: string,
+  environment: string,
+  tail = 200,
+  signal?: AbortSignal,
+): Promise<ContainerLog[] | null> {
+  const path = [owner, repo, environment].map(encodeURIComponent).join("/");
+  return fetchContainers(`/api/deployments/${path}/logs?tail=${tail}`, signal);
 }
 
-// logHeaderName pulls the container name out of a header line.
-export function logHeaderName(line: string): string {
-  return line.replace(/^==> /, "").replace(/ <==$/, "");
+// fetchServerLogs reads every running container's logs on a server (admins).
+export function fetchServerLogs(serverId: string, tail = 200, signal?: AbortSignal): Promise<ContainerLog[] | null> {
+  if (!serverId) return Promise.resolve(null);
+  return fetchContainers(`/api/servers/${encodeURIComponent(serverId)}/logs?tail=${tail}`, signal);
 }
 
 // LOG_TS matches docker's leading RFC3339 timestamp (added by

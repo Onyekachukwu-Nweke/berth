@@ -22,6 +22,7 @@ import {
 } from "@/components/icons";
 import type { Deployment, DeployRun, Release, ReleaseStatus, RunStatus } from "@/lib/data";
 import type { Domain, ServerView } from "@/lib/servers";
+import { domainBelongsTo } from "@/lib/domain-owner";
 import {
   type ServerMetrics,
   fetchServerMetrics,
@@ -310,13 +311,14 @@ export function MonitorView({
 
   // After a successful domain change, reflect it locally so the panels stay
   // current without a refetch, then refresh to re-pull authoritative state.
-  function recordDomainAdd(serverId: string, value: DomainFormValue) {
+  function recordDomainAdd(serverId: string, value: DomainFormValue, deployment?: Deployment) {
     const entry: Domain = {
       host: value.host,
       aliases: value.aliases,
       upstream: value.upstream,
       email: value.email || undefined,
       createdAt: new Date().toISOString(),
+      deployment: deployment?.deploymentId || undefined,
     };
     setServerList((list) =>
       list.map((s) =>
@@ -479,7 +481,7 @@ export function MonitorView({
           body={domainStreamBody(domainTarget)}
           onDone={(ok) => {
             if (!ok) return;
-            if (domainTarget.mode === "add") recordDomainAdd(domainTarget.server.id, domainTarget.value);
+            if (domainTarget.mode === "add") recordDomainAdd(domainTarget.server.id, domainTarget.value, domainTarget.deployment);
             else recordDomainRemove(domainTarget.server.id, domainTarget.host);
             startRefresh(() => router.refresh());
           }}
@@ -872,11 +874,11 @@ function ExpandedCard({
   const live = d.liveUrl ? d.liveUrl.replace(/^https?:\/\//, "") : "";
   const dashboards = isAdmin ? installedDashboards(server?.options) : [];
 
-  // Custom domains are scoped to this environment by its published port: only
-  // domains whose nginx upstream is this deployment's port are shown, so one
-  // server hosting several environments never cross-lists another's domain.
+  // Custom domains are scoped to this environment: the ones tagged with it, or
+  // untagged ones on its port (the same rule the backend uses), so one server
+  // hosting several environments never cross-lists another's domain.
   const envPort = d.port > 0 ? String(d.port) : undefined;
-  const envDomains = envPort ? (server?.domains ?? []).filter((dm) => dm.upstream === envPort) : [];
+  const envDomains = (server?.domains ?? []).filter((dm) => domainBelongsTo(dm, d));
 
   type TabKey = "overview" | "deploys" | "logs" | "secrets" | "domains" | "monitoring" | "settings";
 
@@ -1084,7 +1086,7 @@ function ExpandedCard({
               onAdd={(value) => onAddDomain(server, value)}
               onRemove={(host) => onRemoveDomain(server, host)}
               scoped
-              filterUpstream={envPort}
+              domains={envDomains}
               defaultPort={envPort}
             />
           </div>

@@ -373,6 +373,36 @@ func upsertDomain(domains []Domain, d Domain) []Domain {
 	return append(domains, d)
 }
 
+// domainBelongsTo reports whether d is dep's own domain: the one it is tagged
+// with, or, for an untagged domain (an admin's, or one added before tagging),
+// one proxying to dep's recorded port. A tagged domain never belongs to another
+// deployment, whatever port that deployment records.
+func domainBelongsTo(d Domain, dep Deployment) bool {
+	if d.Deployment != "" {
+		return d.Deployment == DeploymentIDFor(dep)
+	}
+	return dep.Port > 0 && d.Upstream == strconv.Itoa(dep.Port)
+}
+
+// domainFor returns dep's domain on server, preferring one tagged with it over
+// an untagged one on its port. ok is false when it has none.
+func domainFor(server Server, dep Deployment) (Domain, bool) {
+	var fallback Domain
+	found := false
+	for _, d := range server.Domains {
+		if !domainBelongsTo(d, dep) {
+			continue
+		}
+		if d.Deployment != "" {
+			return d, true
+		}
+		if !found {
+			fallback, found = d, true
+		}
+	}
+	return fallback, found
+}
+
 // removeDomain drops the entry for host (case-insensitive), preserving order.
 func removeDomain(domains []Domain, host string) []Domain {
 	out := make([]Domain, 0, len(domains))

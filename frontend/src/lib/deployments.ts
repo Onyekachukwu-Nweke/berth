@@ -32,6 +32,7 @@ type DeploymentResponse = {
   workflowUrl: string;
   liveUrl: string;
   port: number;
+  deploymentId?: string;
   status: string;
   lastDeploy: string;
   runs: RunResponse[];
@@ -61,6 +62,7 @@ export async function getDeployments(): Promise<Deployment[]> {
       liveUrl: d.liveUrl ?? "",
       workflowUrl: d.workflowUrl ?? "",
       port: typeof d.port === "number" ? d.port : 0,
+      deploymentId: d.deploymentId ?? "",
       uptimePct: "n/a",
       lastDeploy: d.lastDeploy,
       metrics: { cpu: "n/a", mem: "n/a", ping: "n/a" },

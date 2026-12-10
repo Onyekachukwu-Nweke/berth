@@ -146,7 +146,7 @@ func run() error {
 	// on its server (vault key), github removes the committed deploy workflow +
 	// deploy.sh from the repo (vault token), and the SQLite store then forgets
 	// its tracking. Teardown is best-effort and logged.
-	monitorSvc := usecase.NewMonitorService(deploymentStore, deploymentStore, deploymentStore, app, ghClient, serverStore, keyStore, sshClient, ghClient, ghClient, ghClient, deploymentStore, deployLocker, logger)
+	monitorSvc := usecase.NewMonitorService(deploymentStore, deploymentStore, deploymentStore, app, ghClient, serverStore, keyStore, sshClient, ghClient, ghClient, ghClient, deployLocker, logger)
 	// Rollback and redeploy run SSH-direct rather than through Actions: recovery
 	// should not depend on GitHub being reachable and a runner being free, which
 	// is exactly when you least want another moving part.

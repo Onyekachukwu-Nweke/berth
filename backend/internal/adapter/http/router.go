@@ -89,7 +89,6 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/secrets", g.Repo(read, sec.List))
 	mux.HandleFunc("PUT /api/deployments/{owner}/{repo}/{environment}/secrets", g.Repo(write, sec.Set))
 	mux.HandleFunc("DELETE /api/deployments/{owner}/{repo}/{environment}/secrets/{name}", g.Repo(write, sec.Delete))
-	mux.HandleFunc("PUT /api/deployments/{owner}/{repo}/{environment}/port", g.Repo(write, mon.SetPort))
 	mux.HandleFunc("DELETE /api/deployments/{owner}/{repo}/{environment}/lock", g.Repo(write, mon.ClearLock))
 	// Release operations. The mutation is a POST that returns an operation id; the
 	// log is a separate GET stream. Driving the mutation from the stream itself

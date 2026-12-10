@@ -41,6 +41,9 @@ export type Domain = {
   upstream: string;
   email?: string;
   createdAt: string;
+  // The deployment that added it through its own route; only that deployment
+  // owns it. Absent for an admin's domain or one added before tagging.
+  deployment?: string;
 };
 
 // A recorded configuration change applied to a server.

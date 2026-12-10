@@ -16,7 +16,7 @@ import { assignPorts, fetchServerPorts, type ServerPorts } from "@/lib/server-po
 import { type DeployPreview, type PreviewPort, type PreviewRequest, fetchPreview } from "@/lib/deploy-preview";
 import { addEnvKeys, type EnvVar, mergeEnv, parseEnvFile } from "@/lib/deploy-template";
 import { fetchEnvExampleKeys } from "@/lib/env-example";
-import { setDeploymentPort } from "@/lib/app-health";
+import { deploymentPath } from "@/lib/domain-preview";
 
 type Tab = "workflow" | "script" | "secrets";
 
@@ -208,9 +208,9 @@ export function ConfigureView({
   // Chained domain stream: set after a successful deploy when domainHost is
   // non-empty, which triggers a second StreamLog. null otherwise.
   const [domainStream, setDomainStream] = useState<{ host: string; upstream: string; aliases: string[] } | null>(null);
-  // Set when a domain went live but recording its port on the deployment failed,
-  // so the domain won't associate — surfaced instead of navigating as if fine.
-  const [domainLinkError, setDomainLinkError] = useState<string | null>(null);
+  // The deployment this page creates, and where it lands once deployed.
+  const deploymentEnv = environment.trim() || branch;
+  const deploymentsHref = `/deployments?owner=${encodeURIComponent(source.owner)}&repo=${encodeURIComponent(source.name)}&environment=${encodeURIComponent(deploymentEnv)}`;
   // Set when the operator clicks deploy: opens the confirmation gate first. The
   // deploy only runs (deployBody is set) once they confirm, so nothing reaches
   // the repository or server unseen.
@@ -699,11 +699,6 @@ export function ConfigureView({
               fix the deploy and run it again — the domain is applied only after a successful deploy.
             </p>
           )}
-          {domainLinkError && (
-            <p className="mt-3 rounded-md border border-err/30 bg-err/[0.04] px-3 py-2 text-[12px] leading-5 text-err">
-              {domainLinkError}
-            </p>
-          )}
         </Section>
 
         {/* CTA: commit the workflow + deploy.sh and set the secrets, streamed live. */}
@@ -812,40 +807,19 @@ export function ConfigureView({
         <StreamLog
           title={`adding ${domainStream.host}`}
           subtitle={`${server.name} (${server.ip})`}
-          url={(() => {
-            const qs = new URLSearchParams();
-            qs.set("host", domainStream.host);
-            qs.set("upstream", domainStream.upstream);
-            if (domainStream.aliases.length) qs.set("aliases", domainStream.aliases.join(","));
-            return `/api/servers/${server.id}/domains/add?${qs.toString()}`;
-          })()}
-          onClose={() => setDomainStream(null)}
-          onDone={async (ok) => {
-            const dest = `/deployments?owner=${encodeURIComponent(source.owner)}&repo=${encodeURIComponent(source.name)}&environment=${encodeURIComponent(environment.trim() || branch)}`;
-            if (!ok) {
-              // The domain stream failed; the deploy already succeeded. Go to the
-              // deployments page so the operator sees the live state and can retry
-              // the domain from the card.
-              router.push(dest);
-              return;
-            }
-            // Record the domain's port as the deployment's port (owner/repo/env is
-            // the identity) so the domain associates with it. If that link fails,
-            // surface it and stay — otherwise the domain silently won't show.
-            const linked = await setDeploymentPort(
-              source.owner,
-              source.name,
-              environment.trim() || branch,
-              Number(domainStream.upstream),
-            );
-            if (!linked) {
-              setDomainStream(null);
-              setDomainLinkError(
-                `${domainStream.host} is live, but linking it to this deployment failed. open the deployment and re-add the domain (or set its app port) so it shows and is reachable.`,
-              );
-              return;
-            }
-            router.push(dest);
+          url={`/api/deployments/${deploymentPath({ owner: source.owner, repo: source.name, environment: deploymentEnv })}/domains`}
+          body={{ host: domainStream.host, upstream: domainStream.upstream, aliases: domainStream.aliases }}
+          // The deploy already succeeded either way. On success go straight to
+          // the deployment; on failure stay so the reason (a port in use, DNS
+          // not pointing here yet) can be read, then go there on close, where
+          // the domain can be retried from the card. The backend records the
+          // port on the deployment itself.
+          onClose={() => {
+            setDomainStream(null);
+            router.push(deploymentsHref);
+          }}
+          onDone={(ok) => {
+            if (ok) router.push(deploymentsHref);
           }}
         />
       )}

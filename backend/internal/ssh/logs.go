@@ -4,12 +4,17 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Onyekachukwu-Nweke/berth/internal/usecase"
 )
 
-var _ usecase.LogInspector = (*Client)(nil)
+var (
+	_ usecase.LogInspector         = (*Client)(nil)
+	_ usecase.DeploymentPortReader = (*Client)(nil)
+)
 
 // containerMark starts the header line printed before each container's logs. It
 // is the ASCII record separator, which no ordinary log line begins with, so a
@@ -37,25 +42,48 @@ const serverLogsScript = `command -v docker >/dev/null 2>&1 || exit 0
 ` + emitLogsFn + `for id in $(docker ps -q 2>/dev/null); do emit "$id"; done
 `
 
-// deploymentLogsScript prints only one deployment's containers: those in its
-// compose project, those carrying its ownership label, and a plain docker run
-// container named for it (older ones predate the label). Stopped containers are
-// included, since a crashed app is when its logs matter most.
-//
-// %[2]s is the deployment id, validated to a shell-safe charset by the caller.
-const deploymentLogsScript = `command -v docker >/dev/null 2>&1 || exit 0
-` + emitLogsFn + `ids=$( {
-  docker ps -aq --filter "label=com.docker.compose.project=%[2]s"
-  docker ps -aq --filter "label=mountabo.deployment=%[2]s"
-  docker ps -aq --filter "name=^/?%[2]s$"
-} 2>/dev/null | awk '!seen[$0]++')
-for id in $ids; do emit "$id"; done
-`
-
 // safeDeploymentID is the charset DeriveDeploymentID produces, with room for
 // docker's other name characters. Anything else is refused rather than quoted,
 // since the id lands in a shell script and a filter regex.
 var safeDeploymentID = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
+
+// deploymentContainers is the shell that sets $ids to one deployment's
+// containers: those in its compose project, those carrying its ownership label,
+// and a plain docker run container named for it (older ones predate the label).
+// stopped also includes containers that are not running. id must already have
+// passed safeDeploymentID, since it lands in the script and a filter regex.
+func deploymentContainers(id string, stopped bool) string {
+	flag := "-q"
+	if stopped {
+		flag = "-aq"
+	}
+	return fmt.Sprintf(`ids=$( {
+  docker ps %[1]s --filter "label=com.docker.compose.project=%[2]s"
+  docker ps %[1]s --filter "label=mountabo.deployment=%[2]s"
+  docker ps %[1]s --filter "name=^/?%[2]s$"
+} 2>/dev/null | awk '!seen[$0]++')
+`, flag, id)
+}
+
+// deploymentLogsScript prints only one deployment's containers. Stopped ones
+// are included, since a crashed app is when its logs matter most.
+func deploymentLogsScript(id string, tail int) string {
+	return "command -v docker >/dev/null 2>&1 || exit 0\n" +
+		fmt.Sprintf(emitLogsFn, tail) +
+		deploymentContainers(id, true) +
+		"for id in $ids; do emit \"$id\"; done\n"
+}
+
+// deploymentPortsScript prints each host port published by one deployment's
+// running containers, one per line.
+func deploymentPortsScript(id string) string {
+	return "command -v docker >/dev/null 2>&1 || exit 0\n" +
+		deploymentContainers(id, false) +
+		`for id in $ids; do
+  docker inspect --format '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}}{{"\n"}}{{end}}{{end}}' "$id" 2>/dev/null
+done
+`
+}
 
 // Logs returns the recent logs of every running container on the box.
 func (c *Client) Logs(ctx context.Context, t usecase.SSHTarget, tail int) ([]usecase.ContainerLog, error) {
@@ -71,11 +99,42 @@ func (c *Client) DeploymentLogs(ctx context.Context, t usecase.SSHTarget, deploy
 	if !safeDeploymentID.MatchString(deploymentID) {
 		return nil, fmt.Errorf("invalid deployment id %q", deploymentID)
 	}
-	out, err := c.runOutput(ctx, t, fmt.Sprintf(deploymentLogsScript, tail, deploymentID))
+	out, err := c.runOutput(ctx, t, deploymentLogsScript(deploymentID, tail))
 	if err != nil {
 		return nil, fmt.Errorf("read logs: %w", err)
 	}
 	return parseContainerLogs(out), nil
+}
+
+// DeploymentPorts returns the host ports one deployment's running containers
+// publish, ascending and without duplicates (IPv4 and IPv6 bindings of one port
+// count once). It is how berth knows which ports really are the deployment's,
+// rather than trusting a recorded port anyone with write access can change.
+func (c *Client) DeploymentPorts(ctx context.Context, t usecase.SSHTarget, deploymentID string) ([]int, error) {
+	if !safeDeploymentID.MatchString(deploymentID) {
+		return nil, fmt.Errorf("invalid deployment id %q", deploymentID)
+	}
+	out, err := c.runOutput(ctx, t, deploymentPortsScript(deploymentID))
+	if err != nil {
+		return nil, fmt.Errorf("read published ports: %w", err)
+	}
+	return parsePorts(out), nil
+}
+
+// parsePorts reads one port per line, skipping anything that is not a port.
+func parsePorts(out string) []int {
+	seen := map[int]bool{}
+	ports := []int{}
+	for _, line := range splitLogLines(out) {
+		n, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil || n < 1 || n > 65535 || seen[n] {
+			continue
+		}
+		seen[n] = true
+		ports = append(ports, n)
+	}
+	sort.Ints(ports)
+	return ports
 }
 
 // parseContainerLogs splits the scripts' output into containers at each header

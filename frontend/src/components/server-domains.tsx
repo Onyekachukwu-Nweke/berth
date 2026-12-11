@@ -18,9 +18,10 @@ export type DomainFormValue = {
 
 const DEFAULT_PORT = "3000";
 
-// A plausible FQDN: at least one dot, valid label characters. Mirrors the
-// backend's check so the button only lights up for inputs the server accepts.
-const FQDN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+// A plausible FQDN: at least one dot, valid label characters, optionally a
+// wildcard over one (*.client.example.com). Mirrors the backend's check so the
+// button only lights up for inputs the server accepts.
+const FQDN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 // ServerDomains is the per-server custom-domain panel. It lists the domains
 // already fronted by nginx + HTTPS and offers a one-field add: type a domain,
@@ -65,7 +66,8 @@ export function ServerDomains({
   const validPort = port === "" || (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535);
   // "also serve www" only makes sense for an apex domain (not already a
   // subdomain like www. or api.).
-  const wwwApplies = validHost && cleanHost.split(".").length === 2;
+  const wildcard = cleanHost.startsWith("*.");
+  const wwwApplies = validHost && !wildcard && cleanHost.split(".").length === 2;
   const canAdd = validHost && validPort;
 
   function add() {
@@ -187,6 +189,10 @@ export function ServerDomains({
           <span className="text-cream">{cleanHost || "your domain"}</span> →{" "}
           <span className="text-cream">{server.ip}</span>. the next step shows which applies before anything runs.
         </p>
+        <p className="mt-2 text-[12px] leading-6 text-muted">
+          a wildcard like <span className="text-cream">*.client.example.com</span>{" "}serves every name under it, at
+          any depth you choose. its certificate is proved over DNS, so it must be in a connected zone.
+        </p>
       </div>
     </div>
   );
@@ -194,17 +200,23 @@ export function ServerDomains({
 
 function DomainRow({ domain, onRemove }: { domain: Domain; onRemove: () => void }) {
   const aliases = domain.aliases ?? [];
+  const wildcard = domain.host.startsWith("*.");
   return (
     <li className="flex items-center gap-3 rounded-lg border border-line bg-surface-2 px-4 py-3">
       <span className="min-w-0 flex-1">
-        <a
-          href={`https://${domain.host}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 text-[14px] font-medium text-cream transition-colors hover:text-cream hover:underline"
-        >
-          {domain.host}
-        </a>
+        {wildcard ? (
+          // A wildcard is no single address to open.
+          <span className="text-[14px] font-medium text-cream">{domain.host}</span>
+        ) : (
+          <a
+            href={`https://${domain.host}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 text-[14px] font-medium text-cream transition-colors hover:text-cream hover:underline"
+          >
+            {domain.host}
+          </a>
+        )}
         <span className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted">
           <span className="text-cream">https</span>
           <span className="text-faint">·</span>
@@ -215,6 +227,14 @@ function DomainRow({ domain, onRemove }: { domain: Domain; onRemove: () => void 
               title="this deployment's address under the server's base domain; it comes and goes with the deployment"
             >
               automatic
+            </span>
+          )}
+          {wildcard && (
+            <span
+              className="rounded border border-line px-1.5 py-0.5 text-[11px] text-cream"
+              title="serves every name under it, with a wildcard certificate berth renews over DNS"
+            >
+              wildcard
             </span>
           )}
           {aliases.map((a) => (

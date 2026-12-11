@@ -293,10 +293,10 @@ func (s *BaseDomainService) maintain(ctx context.Context) {
 		return
 	}
 	for _, server := range servers {
-		if server.BaseDomain == nil || server.Status != StatusReady {
+		if server.Status != StatusReady {
 			continue
 		}
-		if s.renewalDue(server) {
+		if server.BaseDomain != nil && s.due(server.ID, server.BaseDomain.CertExpires) {
 			if err := s.renew(ctx, server.ID); errors.Is(err, ErrSetupInProgress) {
 				// The server is busy; the next pass tries again.
 				continue
@@ -307,6 +307,22 @@ func (s *BaseDomainService) maintain(ctx context.Context) {
 				s.log.Info("base domains: renewed certificate", "server", server.Name, "domain", server.BaseDomain.Name)
 			}
 		}
+		for _, d := range server.Domains {
+			if !d.wildcard() || d.CertExpires == nil || !s.due(server.ID+"|"+d.Host, *d.CertExpires) {
+				continue
+			}
+			if err := s.renewWildcard(ctx, server.ID, d.Host); errors.Is(err, ErrSetupInProgress) {
+				continue
+			} else if err != nil {
+				s.markFailed(server.ID + "|" + d.Host)
+				s.log.Warn("wildcard domains: renew certificate", "server", server.Name, "domain", d.Host, "err", err)
+			} else {
+				s.log.Info("wildcard domains: renewed certificate", "server", server.Name, "domain", d.Host)
+			}
+		}
+		if server.BaseDomain == nil {
+			continue
+		}
 		if write, remove := planBaseHosts(server, deps); len(write)+len(remove) > 0 {
 			if err := s.SyncBaseHosts(ctx, server.ID, io.Discard); err != nil && !errors.Is(err, ErrSetupInProgress) {
 				s.log.Warn("base domains: sync addresses", "server", server.Name, "err", err)
@@ -315,22 +331,66 @@ func (s *BaseDomainService) maintain(ctx context.Context) {
 	}
 }
 
-// renewalDue reports whether the server's certificate is close to expiry and
-// no renewal failed recently.
-func (s *BaseDomainService) renewalDue(server Server) bool {
-	if s.now().Add(renewBefore).Before(server.BaseDomain.CertExpires) {
+// due reports whether a certificate expiring at expires should be renewed:
+// close to expiry, and no renewal of it (key) failed recently.
+func (s *BaseDomainService) due(key string, expires time.Time) bool {
+	if s.now().Add(renewBefore).Before(expires) {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	failed, ok := s.failedAt[server.ID]
+	failed, ok := s.failedAt[key]
 	return !ok || s.now().Sub(failed) >= retryAfter
 }
 
-func (s *BaseDomainService) markFailed(serverID string) {
+func (s *BaseDomainService) markFailed(key string) {
 	s.mu.Lock()
-	s.failedAt[serverID] = s.now()
+	s.failedAt[key] = s.now()
 	s.mu.Unlock()
+}
+
+// Certify obtains a wildcard certificate for *.name through the connected zone
+// that covers name, for a wildcard domain.
+func (s *BaseDomainService) Certify(ctx context.Context, name, email string, staging bool, out io.Writer) (IssuedCert, error) {
+	zone, ok, err := s.zones.covering(name)
+	if err != nil {
+		return IssuedCert{}, err
+	}
+	if !ok {
+		return IssuedCert{}, fmt.Errorf("no connected DNS zone covers %s", name)
+	}
+	return s.issue(ctx, zone, BaseDomain{Name: name, Email: email, Staging: staging}, out)
+}
+
+// renewWildcard renews a wildcard domain's certificate and installs it.
+func (s *BaseDomainService) renewWildcard(ctx context.Context, serverID, host string) error {
+	server, key, err := s.servers.lockReadyServer(serverID)
+	if err != nil {
+		return err
+	}
+	defer s.servers.unlock(serverID)
+	i := slices.IndexFunc(server.Domains, func(d Domain) bool { return d.Host == host })
+	if i < 0 {
+		return nil
+	}
+	d := server.Domains[i]
+	name := strings.TrimPrefix(host, "*.")
+	cert, err := s.Certify(ctx, name, d.Email, d.Staging, io.Discard)
+	if err != nil {
+		return err
+	}
+	script := installCertScript(server.ProxyOf(), name, cert, s.now(), false)
+	if err := s.servers.runner.RunAsRoot(ctx, sshTargetFor(server, key), script, io.Discard); err != nil {
+		return fmt.Errorf("install the certificate: %w", err)
+	}
+	server.Domains[i].CertExpires = &cert.NotAfter
+	if err := s.servers.store.Save(server); err != nil {
+		return fmt.Errorf("save server: %w", err)
+	}
+	s.mu.Lock()
+	delete(s.failedAt, serverID+"|"+host)
+	s.mu.Unlock()
+	return nil
 }
 
 // renew obtains a fresh wildcard certificate for the server's base domain and
@@ -365,6 +425,8 @@ func (s *BaseDomainService) renew(ctx context.Context, serverID string) error {
 	s.mu.Unlock()
 	return nil
 }
+
+var _ WildcardCertifier = (*BaseDomainService)(nil)
 
 // issue obtains the wildcard certificate for base, writing the challenge's TXT
 // record in zone, and keeps a newly created account key.
@@ -404,7 +466,7 @@ func (s *BaseDomainService) issue(ctx context.Context, zone storedZone, base Bas
 
 // install writes the certificate to the server and has its proxy serve it.
 func (s *BaseDomainService) install(ctx context.Context, server Server, key, name string, cert IssuedCert, out io.Writer) error {
-	script := installCertScript(server.ProxyOf(), name, cert, s.now())
+	script := installCertScript(server.ProxyOf(), name, cert, s.now(), true)
 	if err := s.servers.runner.RunAsRoot(ctx, sshTargetFor(server, key), script, out); err != nil {
 		return fmt.Errorf("install the certificate: %w", err)
 	}
@@ -617,7 +679,10 @@ systemctl enable --now nginx
 // readable by root only, and has the proxy serve it: nginx reloads, Traefik is
 // started if need be and told about the certificate. The key reaches the server
 // on the script's stdin, never on a command line.
-func installCertScript(proxy, name string, cert IssuedCert, at time.Time) string {
+// fallback adds, for nginx, the site answering unserved names under *.name
+// with 404: a base domain wants it, while a wildcard domain is itself the site
+// for every name under it.
+func installCertScript(proxy, name string, cert IssuedCert, at time.Time, fallback bool) string {
 	dir := certDir(name)
 	var b strings.Builder
 	b.WriteString(scriptHeader)
@@ -641,7 +706,9 @@ func installCertScript(proxy, name string, cert IssuedCert, at time.Time) string
 		return b.String()
 	}
 	b.WriteString(ensureNginx)
-	b.WriteString(nginx.FallbackSite(name, dir))
+	if fallback {
+		b.WriteString(nginx.FallbackSite(name, dir))
+	}
 	b.WriteString(nginx.Reload)
 	return b.String()
 }

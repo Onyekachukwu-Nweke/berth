@@ -86,12 +86,33 @@ func (c Config) acmeFile() string {
 
 // id names the router and service after the primary domain.
 func (c Config) id() string {
-	return strings.ReplaceAll(c.primary(), ".", "-")
+	return strings.ReplaceAll(c.name(), ".", "-")
+}
+
+// name is the primary domain with a wildcard's "*" spelled "star", for file
+// and router names.
+func (c Config) name() string {
+	p := c.primary()
+	if strings.HasPrefix(p, "*.") {
+		return "star." + strings.TrimPrefix(p, "*.")
+	}
+	return p
+}
+
+// hostRule matches one name: Host for a plain name, and for a wildcard a
+// HostRegexp matching exactly one label in front, which is all its
+// certificate covers.
+func hostRule(n string) string {
+	if !strings.HasPrefix(n, "*.") {
+		return "Host(`" + n + "`)"
+	}
+	pattern := `^[^.]+\.` + strings.ReplaceAll(strings.TrimPrefix(n, "*."), ".", `\.`) + `$`
+	return "HostRegexp(`" + pattern + "`)"
 }
 
 // RoutePath is the dynamic config file for one domain.
 func RoutePath(c Config) string {
-	return Dir + "/dynamic/" + c.primary() + ".yml"
+	return Dir + "/dynamic/" + c.name() + ".yml"
 }
 
 // Route renders the dynamic config for one domain: a router on the HTTPS entry
@@ -100,7 +121,7 @@ func RoutePath(c Config) string {
 func Route(c Config) string {
 	rules := make([]string, 0, len(c.names()))
 	for _, n := range c.names() {
-		rules = append(rules, "Host(`"+n+"`)")
+		rules = append(rules, hostRule(n))
 	}
 	return fmt.Sprintf(`# Managed by mountabo. Routes %[1]s to the app on 127.0.0.1:%[2]s.
 http:
@@ -115,7 +136,7 @@ http:
       loadBalancer:
         servers:
           - url: "http://127.0.0.1:%[2]s"
-`, strings.Join(c.names(), ", "), c.upstream(), c.id(), strings.Join(rules, " || "), c.tls())
+`, strings.Join(c.names(), ", "), c.upstream(), c.id(), strings.ReplaceAll(strings.Join(rules, " || "), `\`, `\\`), c.tls())
 }
 
 // tls is the router's tls block body: its own resolver, or an empty block

@@ -288,6 +288,10 @@ type ServerService struct {
 	keys      KeyMaker
 	localKeys LocalKeyProvider
 	vault     SecretVault
+	// zones and dns, when set (UseDNS), let domain changes write their own
+	// DNS records in connected zones.
+	zones *DNSZoneService
+	dns   DNSRecords
 
 	mu        sync.Mutex
 	settingUp map[string]bool // server ids with a bootstrap/apply in flight

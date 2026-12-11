@@ -33,6 +33,18 @@ func (f *fakeDNS) DeleteRecord(_ context.Context, cred DNSCredential, rec DNSRec
 	return nil
 }
 
+func (f *fakeDNS) Records(_ context.Context, _ DNSCredential, kind, name string) ([]string, error) {
+	if v, ok := f.records[kind+" "+name]; ok {
+		return []string{v}, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeDNS) WaitVisible(_ context.Context, rec DNSRecord) error {
+	f.calls = append(f.calls, "wait "+rec.Type+" "+rec.Name)
+	return nil
+}
+
 // fakeIssuer plays Let's Encrypt: it publishes and withdraws one challenge
 // record per name, as the real one does, and hands back a canned certificate.
 type fakeIssuer struct {
@@ -107,7 +119,7 @@ func newBaseFixture(t *testing.T, deps ...Deployment) baseFixture {
 	_ = vault.SaveSecret(privateKeyKey("s1"), "KEY-PEM")
 	dns := newFakeDNS()
 	zones := NewDNSZoneService(vault, dns, store)
-	if _, err := zones.Add(context.Background(), "cloudflare", "example.com", "cf-token"); err != nil {
+	if _, err := zones.Add(context.Background(), "cloudflare", "example.com", "cf-token", nil); err != nil {
 		t.Fatalf("connect zone: %v", err)
 	}
 	issuer := &fakeIssuer{notAfter: certExpiry}

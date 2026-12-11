@@ -28,7 +28,8 @@ import { StreamLog } from "@/components/stream-log";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Source } from "@/lib/data";
 import { clearCachedRepos, fetchRepos, readCachedRepos, writeCachedRepos } from "@/lib/repo-cache";
-import { type DomainPreview, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
+import { type DomainPreview, dnsConflicts, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
+import { DnsPlan } from "@/components/domain-dns";
 import type { Domain, ServerStatus, ServerView, SetupOption } from "@/lib/servers";
 
 const statusTone: Record<ServerStatus, Tone> = {
@@ -289,7 +290,7 @@ export function NewDeployment({
   // anything touches the server. Removing a domain needs no preview.
   useEffect(() => {
     if (!confirmDomain || confirmDomain.mode !== "add") return;
-    const host = confirmDomain.value.host;
+    const host = previewKey(confirmDomain.value);
     const ctrl = new AbortController();
     fetchDomainPreview(confirmDomain.value, confirmDomain.server.id, ctrl.signal)
       .then((res) => {
@@ -303,7 +304,7 @@ export function NewDeployment({
 
   // Derived preview for the open add-domain gate: the data when it is for the
   // current host, and a loading flag while this host's fetch is still pending.
-  const addHost = confirmDomain?.mode === "add" ? confirmDomain.value.host : null;
+  const addHost = confirmDomain?.mode === "add" ? previewKey(confirmDomain.value) : null;
   const domainPreview = addHost !== null && previewState?.host === addHost ? previewState.data : null;
   const domainPreviewLoading = addHost !== null && previewState?.host !== addHost;
 
@@ -1006,11 +1007,19 @@ export function NewDeployment({
             front <span className="text-cream">{confirmDomain.value.host}</span>{" "}on https, proxying to
             your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>. it
             {confirmDomain.server.proxy === "traefik" ? "routes it through Traefik, which obtains" : "installs nginx if needed, writes the vhost below, and obtains"}{" "}a Let&apos;s Encrypt
-            certificate over http, so the domain must already point at{" "}
-            <span className="text-cream">{confirmDomain.server.ip}</span>. nothing runs until you
-            confirm.
+            certificate over http. nothing runs until you confirm.
+            {!domainPreviewLoading && (
+              <DnsPlan
+                steps={domainPreview?.dns}
+                ip={confirmDomain.server.ip}
+                isAdmin={isAdmin}
+                replace={Boolean(confirmDomain.value.replaceDns)}
+                onReplace={(replaceDns) => setConfirmDomain({ ...confirmDomain, value: { ...confirmDomain.value, replaceDns } })}
+              />
+            )}
           </>
         }
+        blocked={dnsConflicts(domainPreview).length > 0}
         loading={domainPreviewLoading}
         steps={
           domainPreview
@@ -1099,6 +1108,7 @@ function addDomainUrl(serverId: string, v: DomainFormValue): string {
   if (v.aliases.length) qs.set("aliases", v.aliases.join(","));
   if (v.email) qs.set("email", v.email);
   if (v.staging) qs.set("staging", "1");
+  if (v.replaceDns) qs.set("replaceDns", "1");
   return `/api/servers/${serverId}/domains/add?${qs.toString()}`;
 }
 

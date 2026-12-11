@@ -34,9 +34,10 @@ func (h *DNSHandler) ListZones(w nethttp.ResponseWriter, _ *nethttp.Request) {
 }
 
 type addZoneRequest struct {
-	Provider string `json:"provider"`
-	Name     string `json:"name"`
-	Token    string `json:"token"`
+	Provider         string   `json:"provider"`
+	Name             string   `json:"name"`
+	Token            string   `json:"token"`
+	DeveloperDomains []string `json:"developerDomains"`
 }
 
 // AddZone connects a zone after checking its token with the provider.
@@ -46,12 +47,32 @@ func (h *DNSHandler) AddZone(w nethttp.ResponseWriter, r *nethttp.Request) {
 		writeErrorTo(w, h.log, nethttp.StatusBadRequest, "invalid request body")
 		return
 	}
-	zone, err := h.zones.Add(r.Context(), req.Provider, req.Name, req.Token)
+	zone, err := h.zones.Add(r.Context(), req.Provider, req.Name, req.Token, req.DeveloperDomains)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	writeJSONTo(w, h.log, nethttp.StatusCreated, zone)
+}
+
+type zoneUpdateRequest struct {
+	DeveloperDomains []string `json:"developerDomains"`
+}
+
+// UpdateZone sets the domains in a zone where developers' own domains get
+// their DNS record from Berth.
+func (h *DNSHandler) UpdateZone(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var req zoneUpdateRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErrorTo(w, h.log, nethttp.StatusBadRequest, "invalid request body")
+		return
+	}
+	zone, err := h.zones.SetDeveloperDomains(r.PathValue("id"), req.DeveloperDomains)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSONTo(w, h.log, nethttp.StatusOK, zone)
 }
 
 // RemoveZone disconnects a zone and forgets its token.

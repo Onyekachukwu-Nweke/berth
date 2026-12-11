@@ -12,6 +12,8 @@ export type DomainFormValue = {
   upstream: string;
   email: string;
   staging: boolean;
+  // An admin's choice to replace DNS records that point elsewhere.
+  replaceDns?: boolean;
 };
 
 const DEFAULT_PORT = "3000";
@@ -180,10 +182,10 @@ export function ServerDomains({
         </button>
 
         <p className="mt-3 text-[12px] leading-6 text-muted">
-          point your domain&apos;s DNS here first: an <span className="text-cream">A record</span> for{" "}
+          in a DNS zone an admin connected to berth, berth points the domain here itself. anywhere else, point it
+          first: an <span className="text-cream">A record</span> for{" "}
           <span className="text-cream">{cleanHost || "your domain"}</span> →{" "}
-          <span className="text-cream">{server.ip}</span>. the certificate is verified over http, so the
-          domain must already resolve to this server.
+          <span className="text-cream">{server.ip}</span>. the next step shows which applies before anything runs.
         </p>
       </div>
     </div>

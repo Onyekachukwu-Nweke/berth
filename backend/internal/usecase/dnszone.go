@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,22 @@ type DNSZone struct {
 	Provider  string    `json:"provider"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
+	// DeveloperDomains are the domains in the zone under which developers'
+	// own domains get their DNS record from Berth: each is the zone itself or a
+	// name inside it, and covers itself and everything under it. Empty keeps
+	// the zone for admins; developers point their domains there by hand.
+	DeveloperDomains []string `json:"developerDomains"`
+}
+
+// allowsDevelopers reports whether a developer's domain name may get its
+// record written in the zone.
+func (z DNSZone) allowsDevelopers(name string) bool {
+	for _, d := range z.DeveloperDomains {
+		if name == d || strings.HasSuffix(name, "."+d) {
+			return true
+		}
+	}
+	return false
 }
 
 // DNSCredential is what a DNSProvider needs to edit one zone.
@@ -46,6 +63,19 @@ type DNSRecord struct {
 	Type    string
 	Name    string
 	Content string
+}
+
+// DNSRecordReader reads a zone's records at its DNS host, and waits until a
+// record is served by the zone's own nameservers.
+type DNSRecordReader interface {
+	Records(ctx context.Context, cred DNSCredential, kind, name string) ([]string, error)
+	WaitVisible(ctx context.Context, rec DNSRecord) error
+}
+
+// DNSRecords both edits and reads a zone's records.
+type DNSRecords interface {
+	DNSProvider
+	DNSRecordReader
 }
 
 // DNSProvider edits records in a zone at its DNS host. SetRecord leaves exactly
@@ -105,7 +135,7 @@ func (s *DNSZoneService) List() ([]DNSZone, error) {
 // Add connects a zone: it checks the token can reach the zone at the provider,
 // then seals both in the vault. A zone already connected is refused rather than
 // silently re-keyed; remove it first to change its token.
-func (s *DNSZoneService) Add(ctx context.Context, provider, name, token string) (DNSZone, error) {
+func (s *DNSZoneService) Add(ctx context.Context, provider, name, token string, developerDomains []string) (DNSZone, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 	token = strings.TrimSpace(token)
@@ -118,9 +148,13 @@ func (s *DNSZoneService) Add(ctx context.Context, provider, name, token string) 
 	if token == "" {
 		return DNSZone{}, forbidden("an API token is required")
 	}
+	devs, err := developerDomainsIn(name, developerDomains)
+	if err != nil {
+		return DNSZone{}, err
+	}
 
 	z := storedZone{
-		DNSZone: DNSZone{ID: newID(), Provider: provider, Name: name, CreatedAt: time.Now().UTC()},
+		DNSZone: DNSZone{ID: newID(), Provider: provider, Name: name, CreatedAt: time.Now().UTC(), DeveloperDomains: devs},
 		Token:   token,
 	}
 	if err := s.dns.CheckZone(ctx, z.credential()); err != nil {
@@ -142,6 +176,50 @@ func (s *DNSZoneService) Add(ctx context.Context, provider, name, token string) 
 		return DNSZone{}, err
 	}
 	return z.DNSZone, nil
+}
+
+// SetDeveloperDomains replaces the domains in a zone where developers' own
+// domains get their DNS record from Berth. An empty list keeps the zone for
+// admins.
+func (s *DNSZoneService) SetDeveloperDomains(id string, domains []string) (DNSZone, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, err := s.load()
+	if err != nil {
+		return DNSZone{}, err
+	}
+	for i, z := range stored {
+		if z.ID != id {
+			continue
+		}
+		devs, err := developerDomainsIn(z.Name, domains)
+		if err != nil {
+			return DNSZone{}, err
+		}
+		stored[i].DeveloperDomains = devs
+		if err := s.save(stored); err != nil {
+			return DNSZone{}, err
+		}
+		return stored[i].DNSZone, nil
+	}
+	return DNSZone{}, ErrZoneNotFound
+}
+
+// developerDomainsIn normalizes domains and checks each is the zone or inside
+// it, dropping blanks and repeats.
+func developerDomainsIn(zone string, domains []string) ([]string, error) {
+	out := []string{}
+	for _, d := range domains {
+		d = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), "."), "*.")
+		if d == "" || slices.Contains(out, d) {
+			continue
+		}
+		if !hostname.MatchString(d) || (d != zone && !strings.HasSuffix(d, "."+zone)) {
+			return nil, forbidden("%q is not %s or a domain inside it", d, zone)
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // Remove disconnects a zone and forgets its token. A zone that a server's base

@@ -214,3 +214,22 @@ func TestUnknownProvider(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestRecordsReadsContents(t *testing.T) {
+	c, _ := cloudflareClient(t, func(r *http.Request) (int, string) {
+		if r.URL.Path == "/zones" {
+			return 200, `{"success":true,"result":[{"id":"z1"}]}`
+		}
+		return 200, `{"success":true,"result":[{"id":"r1","content":"9.9.9.9"}]}`
+	})
+	if got, err := c.Records(context.Background(), cf, "A", "shop.example.com"); err != nil || !slices.Equal(got, []string{"9.9.9.9"}) {
+		t.Errorf("cloudflare: %v, %v", got, err)
+	}
+
+	c, _ = digitalOceanClient(t, func(*http.Request) (int, string) {
+		return 200, `{"domain_records":[{"id":1,"data":"@"},{"id":2,"data":"host.example.net."}]}`
+	})
+	if got, err := c.Records(context.Background(), do, "CNAME", "www.example.com"); err != nil || !slices.Equal(got, []string{"example.com", "host.example.net"}) {
+		t.Errorf("digitalocean: %v, %v", got, err)
+	}
+}

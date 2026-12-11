@@ -23,7 +23,10 @@ type Client struct {
 	digitalOcean string
 }
 
-var _ usecase.DNSProvider = (*Client)(nil)
+var (
+	_ usecase.DNSProvider     = (*Client)(nil)
+	_ usecase.DNSRecordReader = (*Client)(nil)
+)
 
 // NewClient returns a client for the providers' public APIs.
 func NewClient() *Client {
@@ -39,6 +42,7 @@ type provider interface {
 	checkZone(ctx context.Context, cred usecase.DNSCredential) error
 	setRecord(ctx context.Context, cred usecase.DNSCredential, rec usecase.DNSRecord) error
 	deleteRecord(ctx context.Context, cred usecase.DNSCredential, rec usecase.DNSRecord) error
+	contents(ctx context.Context, cred usecase.DNSCredential, kind, name string) ([]string, error)
 }
 
 func (c *Client) provider(name string) (provider, error) {
@@ -77,6 +81,20 @@ func (c *Client) DeleteRecord(ctx context.Context, cred usecase.DNSCredential, r
 		return err
 	}
 	return p.deleteRecord(ctx, cred, rec)
+}
+
+// Records returns the contents of the records of the given type and name.
+func (c *Client) Records(ctx context.Context, cred usecase.DNSCredential, kind, name string) ([]string, error) {
+	p, err := c.provider(cred.Provider)
+	if err != nil {
+		return nil, err
+	}
+	return p.contents(ctx, cred, kind, name)
+}
+
+// WaitVisible waits until the zone's own nameservers serve rec.
+func (c *Client) WaitVisible(ctx context.Context, rec usecase.DNSRecord) error {
+	return WaitVisible(ctx, rec)
 }
 
 // call sends one API request with the bearer token and decodes a JSON reply

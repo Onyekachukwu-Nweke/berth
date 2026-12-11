@@ -15,13 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/acme"
 
+	"github.com/Onyekachukwu-Nweke/berth/internal/dns"
 	"github.com/Onyekachukwu-Nweke/berth/internal/usecase"
 )
 
@@ -49,7 +49,9 @@ func NewIssuer() *Issuer {
 	return &Issuer{
 		production: ProductionURL,
 		staging:    StagingURL,
-		visible:    waitForTXT,
+		visible: func(ctx context.Context, name, value string) error {
+			return dns.WaitVisible(ctx, usecase.DNSRecord{Type: "TXT", Name: name, Content: value})
+		},
 		client: func(key crypto.Signer, directory string) *acme.Client {
 			return &acme.Client{Key: key, DirectoryURL: directory, UserAgent: "berth"}
 		},
@@ -222,64 +224,4 @@ func accountKey(existing string) (crypto.Signer, string, error) {
 		return nil, "", err
 	}
 	return key, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), nil
-}
-
-// waitForTXT polls the nameservers of the zone name sits in until each serves
-// value, for up to three minutes. Asking them directly avoids waiting out a
-// public resolver's cache.
-func waitForTXT(ctx context.Context, name, value string) error {
-	servers, err := nameservers(ctx, name)
-	if err != nil {
-		return err
-	}
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		if servedByAll(ctx, servers, name, value) {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s is not served by every nameserver after 3 minutes", name)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Second):
-		}
-	}
-}
-
-// nameservers finds the authoritative nameservers of the closest zone above
-// name, walking up a label at a time.
-func nameservers(ctx context.Context, name string) ([]string, error) {
-	labels := strings.Split(strings.TrimSuffix(name, "."), ".")
-	for i := 1; i < len(labels)-1; i++ {
-		ns, err := net.DefaultResolver.LookupNS(ctx, strings.Join(labels[i:], ".")+".")
-		if err == nil && len(ns) > 0 {
-			out := make([]string, 0, len(ns))
-			for _, n := range ns {
-				out = append(out, strings.TrimSuffix(n.Host, "."))
-			}
-			return out, nil
-		}
-	}
-	return nil, fmt.Errorf("could not find the nameservers for %s", name)
-}
-
-func servedByAll(ctx context.Context, servers []string, name, value string) bool {
-	for _, server := range servers {
-		r := &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, network, net.JoinHostPort(server, "53"))
-			},
-		}
-		lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
-		values, err := r.LookupTXT(lookup, strings.TrimSuffix(name, ".")+".")
-		cancel()
-		if err != nil || !slices.Contains(values, value) {
-			return false
-		}
-	}
-	return true
 }

@@ -71,6 +71,7 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	// automatic https address.
 	mux.HandleFunc("GET /api/dns/zones", g.Admin(dn.ListZones))
 	mux.HandleFunc("POST /api/dns/zones", g.Admin(dn.AddZone))
+	mux.HandleFunc("PUT /api/dns/zones/{id}", g.Admin(dn.UpdateZone))
 	mux.HandleFunc("DELETE /api/dns/zones/{id}", g.Admin(dn.RemoveZone))
 	mux.HandleFunc("POST /api/servers/{id}/base-domain", g.Admin(dn.SetBaseDomain))
 	mux.HandleFunc("POST /api/servers/{id}/base-domain/remove", g.Admin(dn.RemoveBaseDomain))

@@ -41,6 +41,11 @@ type Config struct {
 	Upstream string
 	Email    string
 	Staging  bool
+	// CertDir, when set, is a directory on the server already holding the
+	// certificate (fullchain.pem, privkey.pem) that covers Domain, such as the
+	// wildcard certificate of the server's base domain. Script then skips
+	// certbot and serves HTTPS with it straight away.
+	CertDir string
 }
 
 // names returns the primary domain followed by the aliases, dropping blanks. The
@@ -84,14 +89,20 @@ func (c Config) upstream() string {
 type siteData struct {
 	ServerNames string
 	Upstream    string
-	Domain      string
+	CertPath    string
+	KeyPath     string
 }
 
 func (c Config) data() siteData {
+	dir := "/etc/letsencrypt/live/" + c.primary()
+	if c.CertDir != "" {
+		dir = strings.TrimSuffix(c.CertDir, "/")
+	}
 	return siteData{
 		ServerNames: c.serverNames(),
 		Upstream:    c.upstream(),
-		Domain:      c.primary(),
+		CertPath:    dir + "/fullchain.pem",
+		KeyPath:     dir + "/privkey.pem",
 	}
 }
 
@@ -160,6 +171,18 @@ mkdir -p "$WEBROOT"
 
 `, c.primary(), SitePath(c), c.serverNames(), c.upstream())
 
+	if c.CertDir != "" {
+		// The certificate is already on the server, so both vhosts go up at once.
+		site, err := SharedCertSite(c)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(site)
+		b.WriteString(Reload)
+		b.WriteString("log \"done, https://$DOMAIN is live\"\n")
+		return b.String(), nil
+	}
+
 	// Step 1: HTTP vhost so certbot's http-01 challenge can be served. A quoted
 	// heredoc delimiter keeps nginx's own $variables out of shell expansion.
 	b.WriteString("# Step 1: HTTP virtual host that serves the ACME challenge.\n")
@@ -191,6 +214,80 @@ mkdir -p "$WEBROOT"
 	return b.String(), nil
 }
 
+// Reload is the shell that checks nginx's config and reloads it.
+const Reload = "nginx -t\nsystemctl reload nginx || systemctl restart nginx\n"
+
+// SharedCertSite renders the shell that writes and enables both vhosts for a
+// domain served with the certificate already in c.CertDir. It neither installs
+// nor reloads nginx, so a caller can write many sites and then run Reload once.
+// It needs a log function and no variables of its own.
+func SharedCertSite(c Config) (string, error) {
+	if c.CertDir == "" {
+		return "", fmt.Errorf("nginx: %s has no certificate directory", c.primary())
+	}
+	httpConf, err := HTTPConfig(c)
+	if err != nil {
+		return "", err
+	}
+	tlsConf, err := TLSConfig(c)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "log %q\n", "serving "+c.serverNames()+" over HTTPS, proxying to localhost:"+c.upstream())
+	fmt.Fprintf(&b, "cat > %q <<'MOUNTABO_NGINX_TLS'\n", SitePath(c))
+	b.WriteString(httpConf)
+	b.WriteByte('\n')
+	b.WriteString(tlsConf)
+	b.WriteString("MOUNTABO_NGINX_TLS\n")
+	fmt.Fprintf(&b, "ln -sf %q /etc/nginx/sites-enabled/\n", SitePath(c))
+	b.WriteString("rm -f /etc/nginx/sites-enabled/default\n")
+	return b.String(), nil
+}
+
+// FallbackPath is the site that answers names under a wildcard nobody serves.
+func FallbackPath(name string) string {
+	return "/etc/nginx/sites-available/_wildcard." + name + ".conf"
+}
+
+// FallbackSite renders the shell that writes and enables a site answering
+// every name under *.name that no other site serves, with 404, so an unknown
+// name never lands on whichever app nginx would pick by default. nginx always
+// prefers an exact server_name over a wildcard one, so served names are not
+// affected. certDir holds the wildcard certificate.
+func FallbackSite(name, certDir string) string {
+	dir := strings.TrimSuffix(certDir, "/")
+	conf := fmt.Sprintf(`# Managed by mountabo. Names under %[1]s that no deployment serves.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name *.%[1]s;
+    return 404;
+}
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name *.%[1]s;
+    ssl_certificate     %[2]s/fullchain.pem;
+    ssl_certificate_key %[2]s/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    return 404;
+}
+`, name, dir)
+	return fmt.Sprintf("cat > %[1]q <<'MOUNTABO_NGINX_FALLBACK'\n%[2]sMOUNTABO_NGINX_FALLBACK\nln -sf %[1]q /etc/nginx/sites-enabled/\nrm -f /etc/nginx/sites-enabled/default\n", FallbackPath(name), conf)
+}
+
+// RemoveFallback renders the shell that drops the site FallbackSite wrote.
+func RemoveFallback(name string) string {
+	return fmt.Sprintf("rm -f %q %q\n", "/etc/nginx/sites-enabled/_wildcard."+name+".conf", FallbackPath(name))
+}
+
+// RemoveSite renders the shell that drops a domain's vhost without reloading
+// nginx or touching any certificate.
+func RemoveSite(c Config) string {
+	return fmt.Sprintf("rm -f %q %q\n", "/etc/nginx/sites-enabled/"+c.primary()+".conf", SitePath(c))
+}
+
 // RemoveScript renders the script that tears a domain back down: drop the vhost
 // from sites-enabled and sites-available, reload nginx (only if the remaining
 // config still tests clean), and delete the Let's Encrypt certificate. Every
@@ -209,9 +306,17 @@ rm -f "/etc/nginx/sites-enabled/${DOMAIN}.conf" "$SITE"
 if nginx -t; then
   systemctl reload nginx || systemctl restart nginx
 fi
-certbot delete --cert-name "$DOMAIN" -n >/dev/null 2>&1 || true
-log "done, $DOMAIN removed"
-`, c.primary(), SitePath(c), c.serverNames())
+%slog "done, $DOMAIN removed"
+`, c.primary(), SitePath(c), c.serverNames(), certbotDelete(c))
+}
+
+// certbotDelete drops the domain's own certbot certificate. A domain served
+// with a shared certificate (CertDir) has none, and the shared one must stay.
+func certbotDelete(c Config) string {
+	if c.CertDir != "" {
+		return ""
+	}
+	return "certbot delete --cert-name \"$DOMAIN\" -n >/dev/null 2>&1 || true\n"
 }
 
 // certbotCommand builds the `certbot certonly --webroot` invocation: one -d per

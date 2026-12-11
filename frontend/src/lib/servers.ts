@@ -31,6 +31,27 @@ export type ServerView = {
   clientId?: string;
   // What fronts the server's domains; absent means nginx.
   proxy?: "nginx" | "traefik";
+  // The wildcard domain every deployment on the server gets an address under.
+  baseDomain?: BaseDomain;
+};
+
+// A server's base domain: a wildcard DNS record and certificate Berth manages,
+// so each deployment is served at https://<repo>-<environment>.<name>.
+export type BaseDomain = {
+  name: string;
+  zoneId: string;
+  email?: string;
+  staging?: boolean;
+  certExpires: string;
+};
+
+// A DNS zone an admin connected, so Berth can write records in it. Its token
+// never leaves the backend.
+export type DnsZone = {
+  id: string;
+  provider: "cloudflare" | "digitalocean";
+  name: string;
+  createdAt: string;
 };
 
 // A custom domain fronted by nginx + HTTPS on a server, proxying to a local app
@@ -44,6 +65,9 @@ export type Domain = {
   // The deployment that added it through its own route; only that deployment
   // owns it. Absent for an admin's domain or one added before tagging.
   deployment?: string;
+  // The deployment's automatic address under the server's base domain. Berth
+  // adds and removes it with the deployment.
+  base?: boolean;
 };
 
 // A recorded configuration change applied to a server.

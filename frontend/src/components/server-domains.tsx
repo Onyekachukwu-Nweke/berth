@@ -207,6 +207,14 @@ function DomainRow({ domain, onRemove }: { domain: Domain; onRemove: () => void 
           <span className="text-cream">https</span>
           <span className="text-faint">·</span>
           <span>→ localhost:{domain.upstream}</span>
+          {domain.base && (
+            <span
+              className="rounded border border-line px-1.5 py-0.5 text-[11px] text-cream"
+              title="this deployment's address under the server's base domain; it comes and goes with the deployment"
+            >
+              automatic
+            </span>
+          )}
           {aliases.map((a) => (
             <span key={a} className="rounded border border-line px-1.5 py-0.5 text-[11px]">
               + {a}
@@ -214,12 +222,14 @@ function DomainRow({ domain, onRemove }: { domain: Domain; onRemove: () => void 
           ))}
         </span>
       </span>
-      <button
-        onClick={onRemove}
-        className="shrink-0 rounded-md border border-line px-3 py-1.5 text-[12px] text-muted transition-colors hover:border-err/50 hover:text-err"
-      >
-        remove
-      </button>
+      {!domain.base && (
+        <button
+          onClick={onRemove}
+          className="shrink-0 rounded-md border border-line px-3 py-1.5 text-[12px] text-muted transition-colors hover:border-err/50 hover:text-err"
+        >
+          remove
+        </button>
+      )}
     </li>
   );
 }

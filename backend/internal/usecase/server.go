@@ -76,6 +76,9 @@ type Server struct {
 	// Proxy is what fronts the server's domains: "nginx" (the default, also
 	// when empty) or "traefik". Changed with SetProxy, which moves the domains.
 	Proxy string `json:"proxy,omitempty"`
+	// BaseDomain, when set, gives every deployment on the server an automatic
+	// https address under it, served with one wildcard certificate.
+	BaseDomain *BaseDomain `json:"baseDomain,omitempty"`
 }
 
 // The reverse proxies a server's domains can run behind.

@@ -33,6 +33,9 @@ type Domain struct {
 	// own route, so only that deployment may change it. Empty for a domain an
 	// admin pointed at a port, or one added before domains were tagged.
 	Deployment string `json:"deployment,omitempty"`
+	// ManagedDNS are the names (the host and aliases) whose DNS record Berth
+	// wrote in a connected zone, so removing the domain removes them too.
+	ManagedDNS []string `json:"managedDns,omitempty"`
 	// Base marks a deployment's automatic address under the server's base
 	// domain. Berth adds and removes it with the deployment; nobody else may.
 	Base bool `json:"base,omitempty"`
@@ -47,6 +50,14 @@ type DomainInput struct {
 	Upstream string
 	Email    string
 	Staging  bool
+	// ReplaceDNS lets an admin's domain replace DNS records that point
+	// elsewhere. Ignored for anyone else.
+	ReplaceDNS bool
+}
+
+// names is the host followed by the aliases.
+func (in DomainInput) names() []string {
+	return append([]string{in.Host}, in.Aliases...)
 }
 
 // DomainArtifacts is exactly what configuring a domain will write and run on the
@@ -61,6 +72,8 @@ type DomainArtifacts struct {
 	TLSConfig  string `json:"tlsConfig"`
 	StaticPath string `json:"staticPath,omitempty"`
 	Script     string `json:"script"`
+	// DNS is what adding the domain will do about each name's DNS record.
+	DNS []DNSStep `json:"dns"`
 }
 
 // normalize trims and lower-cases the host and aliases (DNS is case-insensitive),
@@ -161,15 +174,17 @@ func (in DomainInput) toDomain() Domain {
 // PreviewDomain renders what configuring a domain on server id would write and
 // run, from the input alone: no SSH, no side effects. The server only decides
 // which proxy the preview is for; an unknown id previews nginx.
-func (s *ServerService) PreviewDomain(id string, in DomainInput) (DomainArtifacts, error) {
+func (s *ServerService) PreviewDomain(ctx context.Context, id string, in DomainInput) (DomainArtifacts, error) {
 	in = in.normalize()
 	if err := validateDomain(in); err != nil {
 		return DomainArtifacts{}, err
 	}
 	proxy := ProxyNginx
+	var dns []DNSStep
 	if id != "" {
 		if server, err := s.store.Get(id); err == nil {
 			proxy = server.ProxyOf()
+			dns = s.previewDNS(ctx, server, in)
 		}
 	}
 	if proxy == ProxyTraefik {
@@ -181,6 +196,7 @@ func (s *ServerService) PreviewDomain(id string, in DomainInput) (DomainArtifact
 			TLSConfig:  traefik.Static(c.Email),
 			StaticPath: traefik.StaticPath,
 			Script:     traefik.Script(c),
+			DNS:        dns,
 		}, nil
 	}
 	cfg := in.config()
@@ -202,6 +218,7 @@ func (s *ServerService) PreviewDomain(id string, in DomainInput) (DomainArtifact
 		HTTPConfig: httpConf,
 		TLSConfig:  tlsConf,
 		Script:     script,
+		DNS:        dns,
 	}, nil
 }
 
@@ -225,26 +242,12 @@ func (s *ServerService) AddDomain(ctx context.Context, id string, in DomainInput
 	defer s.unlock(id)
 
 	for _, d := range server.Domains {
-		if d.Base && slices.ContainsFunc(append([]string{in.Host}, in.Aliases...), func(n string) bool { return strings.EqualFold(n, d.Host) }) {
+		if d.Base && slices.ContainsFunc(in.names(), func(n string) bool { return strings.EqualFold(n, d.Host) }) {
 			return fmt.Errorf("%s is an automatic address under the server's base domain; pick another name", d.Host)
 		}
 	}
 
-	script, err := domainScript(server.ProxyOf(), in)
-	if err != nil {
-		return err
-	}
-
-	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
-	if runErr := s.runner.RunAsRoot(ctx, target, script, out); runErr != nil {
-		return fmt.Errorf("configure domain: %w", runErr)
-	}
-
-	server.Domains = upsertDomain(server.Domains, in.toDomain())
-	if err := s.store.Save(server); err != nil {
-		return fmt.Errorf("save server: %w", err)
-	}
-	return nil
+	return s.configureDomain(ctx, server, key, in, "", out)
 }
 
 // RemoveDomain tears a domain's nginx vhost and certificate back down on the
@@ -270,6 +273,9 @@ func (s *ServerService) RemoveDomain(ctx context.Context, id, host string, out i
 	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
 	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
+	}
+	if i := slices.IndexFunc(server.Domains, func(d Domain) bool { return strings.EqualFold(d.Host, host) }); i >= 0 {
+		s.releaseDNS(ctx, server, server.Domains[i], out)
 	}
 
 	server.Domains = removeDomain(server.Domains, host)

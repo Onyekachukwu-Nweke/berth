@@ -20,6 +20,7 @@ export function ConfirmAction({
   loadingHint = "loading the exact steps…",
   destructive = false,
   requireTyping,
+  blocked = false,
   onConfirm,
   onCancel,
 }: {
@@ -42,6 +43,9 @@ export function ConfirmAction({
   // Vercel/GitHub "type the name to confirm" pattern. Omit it and the dialog
   // behaves exactly as before (no input, confirm enabled once not loading).
   requireTyping?: string;
+  // Keeps confirm disabled while what would run can't go ahead as it is (the
+  // summary says why).
+  blocked?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -62,7 +66,7 @@ export function ConfirmAction({
   const [typed, setTyped] = useState("");
   const typingGate = requireTyping !== undefined;
   const typedMatches = typingGate && typed.trim() === requireTyping;
-  const confirmDisabled = loading || (typingGate && !typedMatches);
+  const confirmDisabled = loading || blocked || (typingGate && !typedMatches);
 
   return (
     <div

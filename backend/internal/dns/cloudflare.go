@@ -125,3 +125,19 @@ func (p cloudflare) deleteRecord(ctx context.Context, cred usecase.DNSCredential
 	}
 	return nil
 }
+
+func (p cloudflare) contents(ctx context.Context, cred usecase.DNSCredential, kind, name string) ([]string, error) {
+	zone, err := p.zoneID(ctx, cred)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := p.records(ctx, cred, zone, usecase.DNSRecord{Type: kind, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.Content)
+	}
+	return out, nil
+}

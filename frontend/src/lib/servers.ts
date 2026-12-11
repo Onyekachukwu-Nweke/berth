@@ -52,6 +52,9 @@ export type DnsZone = {
   provider: "cloudflare" | "digitalocean";
   name: string;
   createdAt: string;
+  // Domains in the zone under which developers' own domains get their DNS
+  // record from berth. Empty: admins only.
+  developerDomains?: string[] | null;
 };
 
 // A custom domain fronted by nginx + HTTPS on a server, proxying to a local app

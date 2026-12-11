@@ -17,7 +17,7 @@ func TestDNSZone_AddListRemove(t *testing.T) {
 	svc, _, vault, _ := zoneSvc(t)
 	ctx := context.Background()
 
-	z, err := svc.Add(ctx, " Cloudflare ", "Example.COM.", " tok ")
+	z, err := svc.Add(ctx, " Cloudflare ", "Example.COM.", " tok ", nil)
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestDNSZone_AddRefusals(t *testing.T) {
 	for _, tc := range cases {
 		svc, dns, _, _ := zoneSvc(t)
 		dns.checkErr = tc.checkErr
-		_, err := svc.Add(context.Background(), tc.provider, tc.name, tc.token)
+		_, err := svc.Add(context.Background(), tc.provider, tc.name, tc.token, nil)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || !IsForbidden(err) {
 			t.Errorf("Add(%s, %s) = %v, want a refusal with %q", tc.provider, tc.name, err, tc.want)
 		}
@@ -66,8 +66,8 @@ func TestDNSZone_AddRefusals(t *testing.T) {
 func TestDNSZone_RefusesDuplicatesAndZonesInUse(t *testing.T) {
 	svc, _, _, store := zoneSvc(t)
 	ctx := context.Background()
-	z, _ := svc.Add(ctx, "cloudflare", "example.com", "t")
-	if _, err := svc.Add(ctx, "digitalocean", "example.com", "t2"); err == nil || !strings.Contains(err.Error(), "already connected") {
+	z, _ := svc.Add(ctx, "cloudflare", "example.com", "t", nil)
+	if _, err := svc.Add(ctx, "digitalocean", "example.com", "t2", nil); err == nil || !strings.Contains(err.Error(), "already connected") {
 		t.Errorf("duplicate: %v", err)
 	}
 	_ = store.Save(Server{ID: "s1", Name: "srv1", BaseDomain: &BaseDomain{Name: "apps.example.com", ZoneID: z.ID}})
@@ -79,8 +79,8 @@ func TestDNSZone_RefusesDuplicatesAndZonesInUse(t *testing.T) {
 func TestDNSZone_CoveringPicksTheClosestZone(t *testing.T) {
 	svc, _, _, _ := zoneSvc(t)
 	ctx := context.Background()
-	_, _ = svc.Add(ctx, "cloudflare", "example.com", "outer")
-	_, _ = svc.Add(ctx, "digitalocean", "apps.example.com", "inner")
+	_, _ = svc.Add(ctx, "cloudflare", "example.com", "outer", nil)
+	_, _ = svc.Add(ctx, "digitalocean", "apps.example.com", "inner", nil)
 
 	for name, want := range map[string]string{
 		"x.apps.example.com": "apps.example.com",
@@ -105,7 +105,7 @@ func (brokenVault) LoadSecret(string) (string, error) { return "", errors.New("c
 func TestDNSZone_AFailedReadIsNeverSavedOver(t *testing.T) {
 	vault := &brokenVault{fakeVault: fakeVault{secrets: map[string]string{dnsZonesKey: `[{"id":"z1"}]`}}}
 	svc := NewDNSZoneService(vault, newFakeDNS(), newMemServerStore())
-	if _, err := svc.Add(context.Background(), "cloudflare", "example.com", "t"); err == nil {
+	if _, err := svc.Add(context.Background(), "cloudflare", "example.com", "t", nil); err == nil {
 		t.Fatal("Add must fail when the zones can't be read")
 	}
 	if vault.secrets[dnsZonesKey] != `[{"id":"z1"}]` {

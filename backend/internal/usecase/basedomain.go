@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -570,15 +569,11 @@ func baseLabel(s string) string {
 // wildcardRecord is the DNS record that sends every name under base to ip: an A
 // record for IPv4, AAAA for IPv6.
 func wildcardRecord(base, ip string) (DNSRecord, error) {
-	addr := net.ParseIP(strings.TrimSpace(ip))
-	if addr == nil {
+	rec, err := addressRecord("*."+base, ip)
+	if err != nil {
 		return DNSRecord{}, fmt.Errorf("the server's address %q is not an IP address, so a DNS record can't point at it", ip)
 	}
-	kind := "AAAA"
-	if addr.To4() != nil {
-		kind = "A"
-	}
-	return DNSRecord{Type: kind, Name: "*." + base, Content: addr.String()}, nil
+	return rec, nil
 }
 
 // zoneChallenger publishes DNS-01 challenge records in one connected zone.

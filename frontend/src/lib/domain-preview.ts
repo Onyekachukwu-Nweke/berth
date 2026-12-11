@@ -11,15 +11,38 @@ export type DomainPreview = {
   tlsConfig: string;
   staticPath?: string;
   script: string;
+  // What adding the domain does about each name's DNS record.
+  dns?: DnsStep[] | null;
 };
+
+// One name's DNS plan: berth creates or replaces its record in a connected
+// zone, it already points here, the server's base domain covers it, it must be
+// pointed by hand, or it points elsewhere and adding is refused (conflict).
+export type DnsStep = {
+  name: string;
+  action: "create" | "replace" | "ready" | "covered" | "manual" | "conflict";
+  detail: string;
+};
+
+// dnsConflicts are the plan's names that stop the domain being added.
+export function dnsConflicts(p: DomainPreview | null): DnsStep[] {
+  return (p?.dns ?? []).filter((s) => s.action === "conflict");
+}
+
+// previewKey identifies what a preview was fetched for, so a stale one (for
+// another host, or before replacing DNS was chosen) is never shown.
+export function previewKey(v: DomainFormValue): string {
+  return `${v.host}${v.replaceDns ? "|replace" : ""}`;
+}
 
 // formatDomainPreview lays the artifacts out as one reviewable block: the
 // config files with their paths, then the script.
 export function formatDomainPreview(p: DomainPreview): string {
+  const dns = (p.dns ?? []).length ? `# dns\n${(p.dns ?? []).map((s) => `${s.action}: ${s.detail}`).join("\n")}\n\n` : "";
   if (p.proxy === "traefik") {
-    return `# ${p.sitePath} (route)\n${p.httpConfig}\n# ${p.staticPath} (traefik static config)\n${p.tlsConfig}\n# setup script\n${p.script}`;
+    return `${dns}# ${p.sitePath} (route)\n${p.httpConfig}\n# ${p.staticPath} (traefik static config)\n${p.tlsConfig}\n# setup script\n${p.script}`;
   }
-  return `# ${p.sitePath} (http)\n${p.httpConfig}\n\n# ${p.sitePath} (https)\n${p.tlsConfig}\n\n# setup script\n${p.script}`;
+  return `${dns}# ${p.sitePath} (http)\n${p.httpConfig}\n\n# ${p.sitePath} (https)\n${p.tlsConfig}\n\n# setup script\n${p.script}`;
 }
 
 // Builds the preview query string from the same fields the add-domain stream
@@ -31,6 +54,7 @@ function previewQuery(v: DomainFormValue): string {
   if (v.aliases.length) qs.set("aliases", v.aliases.join(","));
   if (v.email) qs.set("email", v.email);
   if (v.staging) qs.set("staging", "1");
+  if (v.replaceDns) qs.set("replaceDns", "1");
   return qs.toString();
 }
 

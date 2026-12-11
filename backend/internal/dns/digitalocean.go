@@ -106,3 +106,21 @@ func (p digitalOcean) deleteRecord(ctx context.Context, cred usecase.DNSCredenti
 	}
 	return nil
 }
+
+func (p digitalOcean) contents(ctx context.Context, cred usecase.DNSCredential, kind, name string) ([]string, error) {
+	recs, err := p.records(ctx, cred, usecase.DNSRecord{Type: kind, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(recs))
+	for _, r := range recs {
+		// DigitalOcean returns a CNAME's target relative to the zone when it
+		// sits inside it ("@" or "www"); make it absolute.
+		data := r.Data
+		if kind == "CNAME" && data == "@" {
+			data = cred.Zone
+		}
+		out = append(out, strings.TrimSuffix(data, "."))
+	}
+	return out, nil
+}

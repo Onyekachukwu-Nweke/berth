@@ -21,7 +21,7 @@ export default async function AdminPage() {
   const user = await getCurrentUser();
   if (!user?.isAdmin) redirect("/");
 
-  const [policy, servers, users, installations, config] = await Promise.all([
+  const [policy, servers, users, installations, config, dns] = await Promise.all([
     load<AdminData["policy"]>("/api/admin/policy", {
       clients: [],
       links: [],
@@ -34,6 +34,7 @@ export default async function AdminPage() {
     load<AdminData["users"]>("/api/admin/users", []),
     load<AdminData["installations"] | null>("/api/admin/installations", null),
     load<{ installUrl: string }>("/api/auth/config", { installUrl: "" }),
+    load<{ zones: AdminData["dnsZones"] } | null>("/api/dns/zones", null),
   ]);
 
   return (
@@ -42,7 +43,9 @@ export default async function AdminPage() {
         title="Access"
         description="Where developers deploy from, who can sign in, which client owns which servers and repos, and where each environment deploys."
       />
-      <AdminView initial={{ policy, servers, users, installations, installUrl: config.installUrl, me: user.login }} />
+      <AdminView
+        initial={{ policy, servers, users, installations, dnsZones: dns?.zones ?? null, installUrl: config.installUrl, me: user.login }}
+      />
     </Page>
   );
 }

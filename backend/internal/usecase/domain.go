@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,9 @@ type Domain struct {
 	// own route, so only that deployment may change it. Empty for a domain an
 	// admin pointed at a port, or one added before domains were tagged.
 	Deployment string `json:"deployment,omitempty"`
+	// Base marks a deployment's automatic address under the server's base
+	// domain. Berth adds and removes it with the deployment; nobody else may.
+	Base bool `json:"base,omitempty"`
 }
 
 // DomainInput is what the operator supplies to point a domain at an app. Staging
@@ -220,6 +224,12 @@ func (s *ServerService) AddDomain(ctx context.Context, id string, in DomainInput
 	}
 	defer s.unlock(id)
 
+	for _, d := range server.Domains {
+		if d.Base && slices.ContainsFunc(append([]string{in.Host}, in.Aliases...), func(n string) bool { return strings.EqualFold(n, d.Host) }) {
+			return fmt.Errorf("%s is an automatic address under the server's base domain; pick another name", d.Host)
+		}
+	}
+
 	script, err := domainScript(server.ProxyOf(), in)
 	if err != nil {
 		return err
@@ -253,6 +263,10 @@ func (s *ServerService) RemoveDomain(ctx context.Context, id, host string, out i
 	}
 	defer s.unlock(id)
 
+	if slices.ContainsFunc(server.Domains, func(d Domain) bool { return d.Base && strings.EqualFold(d.Host, host) }) {
+		return errBaseHost(host)
+	}
+
 	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
 	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
@@ -285,18 +299,33 @@ func (s *ServerService) SetProxy(ctx context.Context, id, proxy string, out io.W
 		return nil
 	}
 
+	// Automatic addresses keep the base domain's wildcard certificate, which is
+	// already on the server; Traefik is told about it, nginx reads it directly.
+	certs := ""
+	if server.BaseDomain != nil {
+		certs = certDir(server.BaseDomain.Name)
+	}
 	var script string
 	if proxy == ProxyTraefik {
 		configs := make([]traefik.Config, 0, len(server.Domains))
 		for _, d := range server.Domains {
-			configs = append(configs, traefik.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email})
+			configs = append(configs, traefik.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email, SharedCert: d.Base})
 		}
 		script = traefik.SwitchScript(configs)
+		if server.BaseDomain != nil {
+			name := server.BaseDomain.Name
+			script += fmt.Sprintf("cat > %q <<'MOUNTABO_TRAEFIK_CERTS'\n%sMOUNTABO_TRAEFIK_CERTS\n",
+				traefik.CertificatesPath(name), traefik.CertificatesFile(name, time.Now().UTC().Format(time.RFC3339)))
+		}
 	} else {
 		var b strings.Builder
 		b.WriteString(traefik.StopScript())
 		for _, d := range server.Domains {
-			ns, err := nginx.Script(nginx.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email})
+			cfg := nginx.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email}
+			if d.Base {
+				cfg.CertDir = certs
+			}
+			ns, err := nginx.Script(cfg)
 			if err != nil {
 				return err
 			}
@@ -384,23 +413,32 @@ func domainBelongsTo(d Domain, dep Deployment) bool {
 	return dep.Port > 0 && d.Upstream == strconv.Itoa(dep.Port)
 }
 
-// domainFor returns dep's domain on server, preferring one tagged with it over
-// an untagged one on its port. ok is false when it has none.
+// domainFor returns dep's domain on server: one tagged with it first, then an
+// untagged one on its port, and its automatic address under the base domain
+// last, since a custom domain is the name people chose. ok is false when it
+// has none.
 func domainFor(server Server, dep Deployment) (Domain, bool) {
-	var fallback Domain
-	found := false
+	best, rank := Domain{}, 0
 	for _, d := range server.Domains {
 		if !domainBelongsTo(d, dep) {
 			continue
 		}
-		if d.Deployment != "" {
-			return d, true
+		r := 2 // untagged, on its port
+		if d.Base {
+			r = 1
+		} else if d.Deployment != "" {
+			r = 3
 		}
-		if !found {
-			fallback, found = d, true
+		if r > rank {
+			best, rank = d, r
 		}
 	}
-	return fallback, found
+	return best, rank > 0
+}
+
+// errBaseHost refuses removing a deployment's automatic address by hand.
+func errBaseHost(host string) error {
+	return fmt.Errorf("%s is an automatic address under the server's base domain; it goes when the deployment or the base domain does", host)
 }
 
 // removeDomain drops the entry for host (case-insensitive), preserving order.

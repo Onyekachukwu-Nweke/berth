@@ -165,9 +165,16 @@ type DeployService struct {
 	refs       RefResolver
 	dispatcher WorkflowDispatcher
 	locker     *DeployLocker
+	baseHosts  BaseHostSyncer
 }
 
 var _ DeployReapplier = (*DeployService)(nil)
+
+// UseBaseHosts has each deploy give the app its address under its server's
+// base domain. Without it, deploys leave addresses alone.
+func (s *DeployService) UseBaseHosts(b BaseHostSyncer) {
+	s.baseHosts = b
+}
 
 // NewDeployService wires the service to its ports. refs enriches the recorded
 // release with the deployed commit (the actor is the signed-in user, taken from
@@ -339,6 +346,12 @@ func (s *DeployService) Deploy(ctx context.Context, in DeployInput, out io.Write
 	}
 	if err := s.history.Save(record); err != nil {
 		progress(out, "note: deploy succeeded but recording history failed: %v", err)
+	} else if s.baseHosts != nil {
+		// The address can go up before the app does; it answers once the
+		// workflow has started the app. A failure is caught up later.
+		if err := s.baseHosts.SyncBaseHosts(ctx, in.ServerID, out); err != nil {
+			progress(out, "note: the app's address under the base domain will be set up shortly (%v)", err)
+		}
 	}
 
 	// Committing the workflow file to in.Branch above fires its `on: push`

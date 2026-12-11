@@ -18,7 +18,7 @@ import (
 //	g.Server        the server targets or runs one of the person's repos
 //	g.Deploy        write access + client isolation + the environment's rule
 //	g.Admin         admins (BERTH_ADMINS)
-func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh *GitHubHandler, sv *ServersHandler, dep *DeployHandler, mon *MonitorHandler, sec *SecretsHandler, rel *ReleaseHandler, term *TerminalHandler) *nethttp.ServeMux {
+func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh *GitHubHandler, sv *ServersHandler, dep *DeployHandler, mon *MonitorHandler, sec *SecretsHandler, rel *ReleaseHandler, term *TerminalHandler, dn *DNSHandler) *nethttp.ServeMux {
 	read, write := usecase.PermRead, usecase.PermWrite
 	mux := nethttp.NewServeMux()
 
@@ -66,6 +66,14 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("GET /api/servers/{id}/domains/add", g.Admin(sv.AddDomain))
 	mux.HandleFunc("GET /api/servers/{id}/domains/remove", g.Admin(sv.RemoveDomain))
 	mux.HandleFunc("GET /api/servers/{id}/proxy", g.Admin(sv.SetProxy))
+	// DNS zones Berth may write records in, and the base domains servers get
+	// from them: a wildcard record and certificate giving every deployment an
+	// automatic https address.
+	mux.HandleFunc("GET /api/dns/zones", g.Admin(dn.ListZones))
+	mux.HandleFunc("POST /api/dns/zones", g.Admin(dn.AddZone))
+	mux.HandleFunc("DELETE /api/dns/zones/{id}", g.Admin(dn.RemoveZone))
+	mux.HandleFunc("POST /api/servers/{id}/base-domain", g.Admin(dn.SetBaseDomain))
+	mux.HandleFunc("POST /api/servers/{id}/base-domain/remove", g.Admin(dn.RemoveBaseDomain))
 	mux.HandleFunc("POST /api/servers/{id}/exec", g.Admin(term.Exec))
 	mux.HandleFunc("POST /api/ai/command", g.Admin(term.AICommand))
 	mux.HandleFunc("DELETE /api/servers/{id}", g.Admin(sv.Delete))

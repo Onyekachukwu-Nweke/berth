@@ -99,3 +99,46 @@ func TestScripts_AreValidBash(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedCertRoute(t *testing.T) {
+	c := Config{Domain: "shop-dev.apps.example.com", Upstream: "3000", SharedCert: true}
+	route := Route(c)
+	if !strings.Contains(route, "tls: {}") || strings.Contains(route, "certResolver") {
+		t.Errorf("a shared-certificate route must not ask a resolver:\n%s", route)
+	}
+	if strings.Contains(SharedCertRoute(Config{Domain: "x.example.com"}), "waiting for the Let's Encrypt certificate") {
+		t.Error("there is no certificate to wait for")
+	}
+	if !strings.Contains(Route(Config{Domain: "a.example.com"}), "certResolver: letsencrypt") {
+		t.Error("an ordinary route keeps its resolver")
+	}
+}
+
+func TestCertificatesFile(t *testing.T) {
+	got := CertificatesFile("apps.example.com", "v1")
+	for _, want := range []string{
+		"certFile: /etc/traefik/certs/apps.example.com/fullchain.pem",
+		"keyFile: /etc/traefik/certs/apps.example.com/privkey.pem",
+		"(v1)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	if CertificatesPath("apps.example.com") != "/etc/mountabo/traefik/dynamic/certs-apps.example.com.yml" {
+		t.Error("certificates file must sit in the watched dynamic directory")
+	}
+}
+
+func TestEnsureMountsInstalledCertificates(t *testing.T) {
+	e := Ensure()
+	for _, want := range []string{
+		`-v "/etc/mountabo/certs":"/etc/traefik/certs":ro`,
+		`grep -q "/etc/traefik/certs"`,
+		`chmod 700 "$DIR/acme" "/etc/mountabo/certs"`,
+	} {
+		if !strings.Contains(e, want) {
+			t.Errorf("Ensure missing %q:\n%s", want, e)
+		}
+	}
+}

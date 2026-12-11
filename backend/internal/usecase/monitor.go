@@ -283,6 +283,13 @@ type MonitorService struct {
 	repoKeys    RepoKeyDeleter
 	locker      *DeployLocker
 	log         *slog.Logger
+	baseHosts   BaseHostSyncer
+}
+
+// UseBaseHosts has deleting a deployment also drop its address under its
+// server's base domain. Without it, addresses are left for the periodic sync.
+func (s *MonitorService) UseBaseHosts(b BaseHostSyncer) {
+	s.baseHosts = b
 }
 
 // NewMonitorService wires the service to its ports. The server store is read to
@@ -351,6 +358,11 @@ func (s *MonitorService) Delete(ctx context.Context, owner, repo, environment st
 		// The record vanished between the lookup and the delete (a concurrent
 		// delete); treat it as already gone.
 		return ErrDeploymentNotFound
+	}
+	if s.baseHosts != nil {
+		if err := s.baseHosts.SyncBaseHosts(ctx, dep.ServerID, out); err != nil {
+			s.log.Warn("teardown: drop the base domain address", "deployment", DeploymentIDFor(dep), "err", err)
+		}
 	}
 	return nil
 }

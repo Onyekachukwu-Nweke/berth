@@ -20,6 +20,7 @@ import { AddServerForm } from "@/components/add-server-form";
 import { OwnerDropdown } from "@/components/owner-dropdown";
 import { ServerOptions } from "@/components/server-options";
 import { ServerDomains, type DomainFormValue } from "@/components/server-domains";
+import { BaseDomainPanel, type BaseDomainFormValue } from "@/components/base-domain";
 import { TargetSelect, type Pick } from "@/components/target-select";
 import { BranchSelect } from "@/components/branch-select";
 import { suggestedBranches } from "@/lib/environments";
@@ -111,6 +112,22 @@ export function NewDeployment({
   // Switching a server's reverse proxy: confirm first, then stream the switch.
   const [confirmProxy, setConfirmProxy] = useState<{ server: ServerView; to: "nginx" | "traefik" } | null>(null);
   const [proxyTarget, setProxyTarget] = useState<{ server: ServerView; to: "nginx" | "traefik" } | null>(null);
+  // Setting or removing a server's base domain: confirm first, then stream it.
+  type BaseChange = { server: ServerView; mode: "set"; value: BaseDomainFormValue } | { server: ServerView; mode: "remove" };
+  const [confirmBase, setConfirmBase] = useState<BaseChange | null>(null);
+  const [baseTarget, setBaseTarget] = useState<BaseChange | null>(null);
+
+  // Reloads the server list after a change the backend shapes itself (a base
+  // domain adds and removes deployment addresses), keeping the current list if
+  // the reload fails.
+  async function reloadServers() {
+    try {
+      const resp = await fetch("/api/servers", { cache: "no-store" });
+      if (resp.ok) setServerList((await resp.json()) as ServerView[]);
+    } catch {
+      // keep what is shown
+    }
+  }
 
   function setServerStatus(id: string, status: ServerStatus) {
     setServerList((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
@@ -644,6 +661,12 @@ export function NewDeployment({
                   {isAdmin && active && s.status === "ready" && (
                     <>
                       <ProxyPicker server={s} onSwitch={(to) => setConfirmProxy({ server: s, to })} />
+                      <BaseDomainPanel
+                        key={`base:${s.baseDomain?.name ?? ""}`}
+                        server={s}
+                        onSet={(value) => setConfirmBase({ server: s, mode: "set", value })}
+                        onRemove={() => setConfirmBase({ server: s, mode: "remove" })}
+                      />
                       <ServerDomains
                         key={`dom:${(s.domains ?? []).map((d) => d.host).join(",")}`}
                         server={s}
@@ -751,12 +774,20 @@ export function NewDeployment({
                 "stop and disable nginx so ports 80 and 443 are free",
                 "write /etc/mountabo/traefik/traefik.yml (entry points, Let's Encrypt resolver)",
                 "start the mountabo-traefik container (host network, restarts with the server)",
-                ...(confirmProxy.server.domains ?? []).map((d) => `route ${d.host} to 127.0.0.1:${d.upstream} and wait for its certificate`),
+                ...(confirmProxy.server.domains ?? []).map((d) =>
+                  d.base
+                    ? `route ${d.host} to 127.0.0.1:${d.upstream} with the base domain's certificate`
+                    : `route ${d.host} to 127.0.0.1:${d.upstream} and wait for its certificate`,
+                ),
               ]
             : [
                 "stop and remove the mountabo-traefik container",
                 "re-enable nginx",
-                ...(confirmProxy.server.domains ?? []).map((d) => `write the nginx site for ${d.host} and obtain its certificate`),
+                ...(confirmProxy.server.domains ?? []).map((d) =>
+                  d.base
+                    ? `write the nginx site for ${d.host} with the base domain's certificate`
+                    : `write the nginx site for ${d.host} and obtain its certificate`,
+                ),
               ]
         }
         confirmLabel={`Switch to ${confirmProxy.to === "traefik" ? "Traefik" : "nginx"}`}
@@ -765,6 +796,67 @@ export function NewDeployment({
           setConfirmProxy(null);
         }}
         onCancel={() => setConfirmProxy(null)}
+      />
+    )}
+
+    {confirmBase && (
+      <ConfirmAction
+        title={
+          confirmBase.mode === "set"
+            ? `Give ${confirmBase.server.name} the base domain *.${confirmBase.value.name}`
+            : `Remove ${confirmBase.server.name}'s base domain`
+        }
+        subtitle={confirmBase.server.ip}
+        summary={
+          confirmBase.mode === "set" ? (
+            <>
+              Every deployment on this server gets an address like{" "}
+              <span className="text-cream">https://shop-dev.{confirmBase.value.name}</span>, now and whenever one is
+              deployed. Berth writes the DNS record and the certificate&apos;s challenge with the connected zone&apos;s token,
+              which stays in Berth; only the certificate goes to the server. It takes a minute or two.
+            </>
+          ) : (
+            <>
+              The deployments&apos; automatic addresses stop working, and the wildcard certificate and DNS record are
+              removed. Custom domains are not touched.
+            </>
+          )
+        }
+        steps={
+          confirmBase.mode === "set"
+            ? [
+                `point *.${confirmBase.value.name} at ${confirmBase.server.ip} in its connected DNS zone`,
+                `obtain a wildcard certificate for *.${confirmBase.value.name} from Let's Encrypt${confirmBase.value.staging ? " staging" : ""} over DNS`,
+                `install it in /etc/mountabo/certs/${confirmBase.value.name} (root only)`,
+                "serve each deployment on this server at https://<repo>-<environment>." + confirmBase.value.name,
+              ]
+            : [
+                ...(confirmBase.server.domains ?? []).filter((d) => d.base).map((d) => `stop serving ${d.host}`),
+                `delete the certificate and the DNS record for *.${confirmBase.server.baseDomain?.name ?? ""}`,
+              ]
+        }
+        confirmLabel={confirmBase.mode === "set" ? "Set base domain" : "Remove base domain"}
+        onConfirm={() => {
+          setBaseTarget(confirmBase);
+          setConfirmBase(null);
+        }}
+        onCancel={() => setConfirmBase(null)}
+      />
+    )}
+
+    {baseTarget && (
+      <StreamLog
+        title={
+          baseTarget.mode === "set"
+            ? `setting *.${baseTarget.value.name} on ${baseTarget.server.name}`
+            : `removing ${baseTarget.server.name}'s base domain`
+        }
+        subtitle={baseTarget.server.ip}
+        timezone={baseTarget.server.timezone}
+        url={`/api/servers/${baseTarget.server.id}/base-domain${baseTarget.mode === "remove" ? "/remove" : ""}`}
+        body={baseTarget.mode === "set" ? baseTarget.value : {}}
+        onDone={() => void reloadServers()}
+        onClose={() => setBaseTarget(null)}
       />
     )}
 

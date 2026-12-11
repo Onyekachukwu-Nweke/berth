@@ -120,3 +120,53 @@ func TestStaging_AddsFlag(t *testing.T) {
 		t.Error("Staging should add the --staging flag")
 	}
 }
+
+func TestCertDir_ServesTheInstalledCertificateWithoutCertbot(t *testing.T) {
+	c := Config{Domain: "shop-dev.apps.example.com", Upstream: "3000", CertDir: "/etc/mountabo/certs/apps.example.com/"}
+	script, err := Script(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ssl_certificate     /etc/mountabo/certs/apps.example.com/fullchain.pem;",
+		"ssl_certificate_key /etc/mountabo/certs/apps.example.com/privkey.pem;",
+		"proxy_pass http://127.0.0.1:3000;",
+		"apt-get install -y nginx",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script missing %q", want)
+		}
+	}
+	if strings.Contains(script, "certbot certonly") || strings.Contains(script, "/etc/letsencrypt/") {
+		t.Error("a domain with a certificate directory must not use certbot's")
+	}
+	if strings.Contains(RemoveScript(c), "certbot delete") {
+		t.Error("removing it must not delete a certbot certificate it never had")
+	}
+}
+
+func TestDefaultCertificatePathIsCertbots(t *testing.T) {
+	tls, err := TLSConfig(Config{Domain: "app.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tls, "ssl_certificate     /etc/letsencrypt/live/app.example.com/fullchain.pem;") {
+		t.Errorf("default certificate path changed:\n%s", tls)
+	}
+}
+
+func TestSharedCertSite(t *testing.T) {
+	if _, err := SharedCertSite(Config{Domain: "a.example.com"}); err == nil {
+		t.Error("a shared site needs a certificate directory")
+	}
+	site, err := SharedCertSite(Config{Domain: "a.example.com", Upstream: "4000", CertDir: "/c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(site, "apt-get") || strings.Contains(site, "systemctl") {
+		t.Errorf("a shared site neither installs nor reloads, so many can be written at once:\n%s", site)
+	}
+	if got := RemoveSite(Config{Domain: "a.example.com"}); got != "rm -f \"/etc/nginx/sites-enabled/a.example.com.conf\" \"/etc/nginx/sites-available/a.example.com.conf\"\n" {
+		t.Errorf("RemoveSite = %q", got)
+	}
+}

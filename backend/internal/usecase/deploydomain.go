@@ -152,6 +152,9 @@ func (s *DeploymentDomainService) Remove(ctx context.Context, owner, repo, envir
 	if i < 0 {
 		return fmt.Errorf("%s is not a domain on this server", host)
 	}
+	if server.Domains[i].Base {
+		return errBaseHost(host)
+	}
 	var published []int
 	if server.Domains[i].Deployment == "" {
 		// Added before domains were tagged: fall back to the box.
@@ -228,6 +231,9 @@ func claimable(domains []Domain, in DomainInput, id string, published []int) err
 		for _, n := range names {
 			if !slices.ContainsFunc(taken, func(t string) bool { return strings.EqualFold(t, n) }) {
 				continue
+			}
+			if d.Base {
+				return fmt.Errorf("%s is an automatic address under the server's base domain; pick another name", n)
 			}
 			if !ownsDomain(d, id, published) {
 				return fmt.Errorf("%s is already in use by another app on this server", n)

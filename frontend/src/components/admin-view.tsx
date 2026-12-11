@@ -4,12 +4,13 @@ import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { formatDay } from "@/lib/dates";
 import { sameEnvironment } from "@/lib/environments";
+import type { DnsZone } from "@/lib/servers";
 
 type Client = { id: string; name: string };
 type RepoLink = { owner: string; repo: string; clientId: string };
 type EnvRule = { clientId: string; environment: string; serverId: string };
 type RepoRule = { owner: string; repo: string; environment: string; serverId: string };
-type ServerLite = { id: string; name: string; ip: string; clientId?: string };
+type ServerLite = { id: string; name: string; ip: string; clientId?: string; baseDomain?: { name: string; zoneId: string } };
 type UserRow = { id: number; login: string; name: string; isAdmin: boolean; lastLoginAt: string; revokedAt?: string };
 type Source = { account: string; pattern: string };
 type Installation = { id: number; account: string; type: string };
@@ -26,6 +27,8 @@ export type AdminData = {
   servers: ServerLite[];
   users: UserRow[];
   installations: Installation[] | null;
+  // null when the zones couldn't be read.
+  dnsZones: DnsZone[] | null;
   installUrl: string;
   me: string;
 };
@@ -50,7 +53,7 @@ function Card({ title, hint, children }: { title: string; hint?: string; childre
 
 export function AdminView({ initial }: { initial: AdminData }) {
   const router = useRouter();
-  const { policy, servers, users, installations, installUrl, me } = initial;
+  const { policy, servers, users, installations, dnsZones, installUrl, me } = initial;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -90,6 +93,11 @@ export function AdminView({ initial }: { initial: AdminData }) {
   // Per-server "add environment" box on the servers card.
   const [serverEnv, setServerEnv] = useState<Record<string, string>>({});
   const [newSource, setNewSource] = useState({ account: "", pattern: "" });
+  const [newZone, setNewZone] = useState<{ provider: DnsZone["provider"]; name: string; token: string }>({
+    provider: "cloudflare",
+    name: "",
+    token: "",
+  });
 
   // A rule may only point at a shared server or one the client owns.
   const serversFor = (clientId: string) =>
@@ -317,6 +325,92 @@ export function AdminView({ initial }: { initial: AdminData }) {
           })}
           {servers.length === 0 && <li className="py-2 text-muted">no servers yet. add one from the deploy page.</li>}
         </ul>
+      </Card>
+
+      <Card
+        title="dns zones"
+        hint="domains berth may write DNS records in, so a server can get a base domain: every deployment on it then has its own https address. the token stays sealed in berth and never reaches a server."
+      >
+        {dnsZones === null ? (
+          <p className="mb-4 text-[13px] text-err">couldn&apos;t read the DNS zones</p>
+        ) : dnsZones.length === 0 ? (
+          <p className="mb-4 text-[13px] text-muted">no zones connected yet.</p>
+        ) : (
+          <ul className="mb-4 divide-y divide-line text-[13px]">
+            {dnsZones.map((z) => {
+              const users = servers.filter((s) => s.baseDomain?.zoneId === z.id);
+              return (
+                <li key={z.id} className="flex items-center gap-3 py-2">
+                  <span className="text-cream">{z.name}</span>
+                  <span className="text-faint">{z.provider === "cloudflare" ? "Cloudflare" : "DigitalOcean"}</span>
+                  {users.length > 0 && (
+                    <span className="text-muted">
+                      base domain of {users.map((s) => `${s.name} (*.${s.baseDomain?.name})`).join(", ")}
+                    </span>
+                  )}
+                  <span className="ml-auto text-faint">connected {formatDay(z.createdAt)}</span>
+                  <button
+                    className="text-muted hover:text-err disabled:opacity-50"
+                    disabled={busy || users.length > 0}
+                    title={users.length > 0 ? "remove the base domains that use it first" : undefined}
+                    onClick={() =>
+                      confirm(`disconnect ${z.name}? berth forgets its token.`) && call("DELETE", `/api/dns/zones/${z.id}`)
+                    }
+                  >
+                    remove
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <form
+          className="flex flex-wrap gap-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (await call("POST", "/api/dns/zones", newZone)) setNewZone({ ...newZone, name: "", token: "" });
+          }}
+        >
+          <select
+            className={input}
+            value={newZone.provider}
+            onChange={(e) => setNewZone({ ...newZone, provider: e.target.value as DnsZone["provider"] })}
+          >
+            <option value="cloudflare">Cloudflare</option>
+            <option value="digitalocean">DigitalOcean</option>
+          </select>
+          <input
+            className={input}
+            placeholder="example.com"
+            value={newZone.name}
+            onChange={(e) => setNewZone({ ...newZone, name: e.target.value })}
+          />
+          <input
+            className={`${input} min-w-64 flex-1`}
+            type="password"
+            autoComplete="off"
+            placeholder="API token"
+            value={newZone.token}
+            onChange={(e) => setNewZone({ ...newZone, token: e.target.value })}
+          />
+          <button className={button} disabled={busy || !newZone.name || !newZone.token}>
+            {busy ? "checking…" : "connect"}
+          </button>
+        </form>
+        <p className="mt-3 text-[12px] leading-5 text-muted">
+          {newZone.provider === "cloudflare" ? (
+            <>
+              Cloudflare: create an API token with <span className="text-cream">Zone · Zone · Read</span> and{" "}
+              <span className="text-cream">Zone · DNS · Edit</span>, limited to this zone.
+            </>
+          ) : (
+            <>
+              DigitalOcean: create a personal access token with custom scopes{" "}
+              <span className="text-cream">domain: read, create, update, delete</span>.
+            </>
+          )}{" "}
+          berth checks the token can reach the zone before saving it.
+        </p>
       </Card>
 
       <Card title="repos → clients" hint="link a client's GitHub org with repo *, or single repos that live in your own org. unlinked repos are agency projects.">

@@ -185,6 +185,9 @@ func run() error {
 	// to developers. A record pointing elsewhere is never replaced unless an
 	// admin asks. Domains outside connected zones are pointed by hand.
 	serverSvc.UseDNS(zoneSvc, dnsClient)
+	// Wildcard domains (*.client.example.com, at any depth) get their
+	// certificate from Berth over DNS-01, through the same connected zones.
+	serverSvc.UseCertificates(baseDomainSvc)
 	deploySvc.UseBaseHosts(baseDomainSvc)
 	monitorSvc.UseBaseHosts(baseDomainSvc)
 	dnsHandler := httpadapter.NewDNSHandler(zoneSvc, baseDomainSvc, logger)

@@ -121,7 +121,7 @@ func (s *DeploymentDomainService) Add(ctx context.Context, owner, repo, environm
 // this deployment's. Live log to out.
 func (s *DeploymentDomainService) Remove(ctx context.Context, owner, repo, environment, host string, out io.Writer) error {
 	host = strings.ToLower(strings.TrimSpace(host))
-	if !hostname.MatchString(host) {
+	if !validHost(host) {
 		return fmt.Errorf("invalid domain %q", host)
 	}
 	dep, err := findDeployment(s.deployments, owner, repo, environment)

@@ -292,6 +292,9 @@ type ServerService struct {
 	// DNS records in connected zones.
 	zones *DNSZoneService
 	dns   DNSRecords
+	// certs, when set (UseCertificates), obtains wildcard domains'
+	// certificates.
+	certs WildcardCertifier
 
 	mu        sync.Mutex
 	settingUp map[string]bool // server ids with a bootstrap/apply in flight

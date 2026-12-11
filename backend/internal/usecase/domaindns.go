@@ -65,6 +65,43 @@ func (p dnsPlan) refusal() error {
 	return forbidden("%s", strings.Join(msgs, "; "))
 }
 
+// WildcardCertifier obtains a wildcard certificate for *.name, proving control
+// of it through the connected DNS zone that covers name.
+type WildcardCertifier interface {
+	Certify(ctx context.Context, name, email string, staging bool, out io.Writer) (IssuedCert, error)
+}
+
+// UseCertificates lets wildcard domains be added: their certificate can only be
+// proved through DNS, so Berth obtains it itself.
+func (s *ServerService) UseCertificates(c WildcardCertifier) {
+	s.certs = c
+}
+
+// checkWildcard refuses a wildcard domain Berth can't get a certificate for:
+// one outside every connected zone, a developer's outside the domains opened
+// to developers, or the server's own base domain again.
+func (s *ServerService) checkWildcard(ctx context.Context, server Server, host string) error {
+	name := strings.TrimPrefix(host, "*.")
+	if server.BaseDomain != nil && name == server.BaseDomain.Name {
+		return forbidden("%s is this server's base domain already", host)
+	}
+	how := "connect its DNS zone under Access → DNS zones"
+	if s.certs == nil || s.zones == nil {
+		return forbidden("a wildcard domain's certificate is proved through DNS, so %s must be in a DNS zone connected to berth: %s", host, how)
+	}
+	zone, ok, err := s.zones.covering(name)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return forbidden("a wildcard domain's certificate is proved through DNS, so %s must be in a DNS zone connected to berth: %s", host, how)
+	}
+	if user, _ := UserFrom(ctx); !user.IsAdmin && !zone.allowsDevelopers(name) {
+		return forbidden("berth manages %s, but an admin hasn't opened %s to developers", zone.Name, host)
+	}
+	return nil
+}
+
 // UseDNS lets domain changes write their own DNS records in the zones admins
 // connected. Without it, every domain's DNS is pointed by hand.
 func (s *ServerService) UseDNS(zones *DNSZoneService, records DNSRecords) {
@@ -247,6 +284,12 @@ func (s *ServerService) releaseDNS(ctx context.Context, server Server, d Domain,
 // one owns it). DNS a failed setup created is removed again. The caller holds
 // the server's lock.
 func (s *ServerService) configureDomain(ctx context.Context, server Server, key string, in DomainInput, deployment string, out io.Writer) error {
+	wildcard := isWildcard(in.Host)
+	if wildcard {
+		if err := s.checkWildcard(ctx, server, in.Host); err != nil {
+			return err
+		}
+	}
 	plan, err := s.planDNS(ctx, server, in.names(), in.ReplaceDNS)
 	if err != nil {
 		return err
@@ -263,12 +306,30 @@ func (s *ServerService) configureDomain(ctx context.Context, server Server, key 
 		s.undoDNS(ctx, plan, out)
 		return err
 	}
+	var expires *time.Time
+	if wildcard {
+		// The certificate goes on before the site that uses it: nginx refuses
+		// a site whose certificate file is missing.
+		name := strings.TrimPrefix(in.Host, "*.")
+		cert, err := s.certs.Certify(ctx, name, in.Email, in.Staging, out)
+		if err != nil {
+			s.undoDNS(ctx, plan, out)
+			return err
+		}
+		install := installCertScript(server.ProxyOf(), name, cert, time.Now(), false)
+		if runErr := s.runner.RunAsRoot(ctx, sshTargetFor(server, key), install, out); runErr != nil {
+			s.undoDNS(ctx, plan, out)
+			return fmt.Errorf("install the certificate: %w", runErr)
+		}
+		expires = &cert.NotAfter
+	}
 	if runErr := s.runner.RunAsRoot(ctx, sshTargetFor(server, key), script, out); runErr != nil {
 		s.undoDNS(ctx, plan, out)
 		return fmt.Errorf("configure domain: %w", runErr)
 	}
 
 	d := in.toDomain()
+	d.CertExpires = expires
 	d.Deployment = deployment
 	d.ManagedDNS = keptManagedDNS(server.Domains, in, managed)
 	server.Domains = upsertDomain(server.Domains, d)
@@ -300,6 +361,11 @@ func keptManagedDNS(domains []Domain, in DomainInput, written []string) []string
 // previewDNS is the DNS plan for the preview: an error reading the zone
 // becomes a step saying so rather than failing the preview.
 func (s *ServerService) previewDNS(ctx context.Context, server Server, in DomainInput) []DNSStep {
+	if isWildcard(in.Host) {
+		if err := s.checkWildcard(ctx, server, in.Host); err != nil {
+			return []DNSStep{{Name: in.Host, Action: DNSConflict, Detail: err.Error()}}
+		}
+	}
 	plan, err := s.planDNS(ctx, server, in.names(), in.ReplaceDNS)
 	if err != nil {
 		return []DNSStep{{Name: in.Host, Action: DNSManual, Detail: err.Error()}}

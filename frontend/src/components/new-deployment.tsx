@@ -778,6 +778,8 @@ export function NewDeployment({
                 ...(confirmProxy.server.domains ?? []).map((d) =>
                   d.base
                     ? `route ${d.host} to 127.0.0.1:${d.upstream} with the base domain's certificate`
+                    : d.host.startsWith("*.")
+                    ? `route ${d.host} to 127.0.0.1:${d.upstream} with its wildcard certificate`
                     : `route ${d.host} to 127.0.0.1:${d.upstream} and wait for its certificate`,
                 ),
               ]
@@ -787,6 +789,8 @@ export function NewDeployment({
                 ...(confirmProxy.server.domains ?? []).map((d) =>
                   d.base
                     ? `write the nginx site for ${d.host} with the base domain's certificate`
+                    : d.host.startsWith("*.")
+                    ? `write the nginx site for ${d.host} with its wildcard certificate`
                     : `write the nginx site for ${d.host} and obtain its certificate`,
                 ),
               ]
@@ -1007,7 +1011,7 @@ export function NewDeployment({
             front <span className="text-cream">{confirmDomain.value.host}</span>{" "}on https, proxying to
             your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>. it
             {confirmDomain.server.proxy === "traefik" ? "routes it through Traefik, which obtains" : "installs nginx if needed, writes the vhost below, and obtains"}{" "}a Let&apos;s Encrypt
-            certificate over http. nothing runs until you confirm.
+            {confirmDomain.value.host.startsWith("*.") ? " wildcard certificate over DNS" : " certificate over http"}. nothing runs until you confirm.
             {!domainPreviewLoading && (
               <DnsPlan
                 steps={domainPreview?.dns}
@@ -1030,7 +1034,9 @@ export function NewDeployment({
                   "connect to the server as the berth user over SSH (with sudo)",
                   "install nginx if it is not already present",
                   `write the nginx vhost for ${confirmDomain.value.host}`,
-                  "obtain a Let's Encrypt certificate over http and enable https",
+                  confirmDomain.value.host.startsWith("*.")
+                    ? "obtain a Let's Encrypt wildcard certificate over DNS and install it"
+                    : "obtain a Let's Encrypt certificate over http and enable https",
                   "reload nginx so the domain serves over https",
                 ]
         }

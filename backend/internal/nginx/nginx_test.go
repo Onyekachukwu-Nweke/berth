@@ -104,7 +104,7 @@ func TestRemoveScript_TearsDownSiteAndCert(t *testing.T) {
 	for _, want := range []string{
 		`DOMAIN="app.example.com"`,
 		`SITE="/etc/nginx/sites-available/app.example.com.conf"`,
-		`rm -f "/etc/nginx/sites-enabled/${DOMAIN}.conf" "$SITE"`,
+		`rm -f "/etc/nginx/sites-enabled/$(basename "$SITE")" "$SITE"`,
 		`certbot delete --cert-name "$DOMAIN"`,
 	} {
 		if !strings.Contains(s, want) {

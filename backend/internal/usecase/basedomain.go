@@ -377,16 +377,6 @@ func (s *BaseDomainService) renewWildcard(ctx context.Context, serverID, host st
 	}
 	d := server.Domains[i]
 	name := strings.TrimPrefix(host, "*.")
-	if !d.ByAdmin {
-		// A developer's wildcard stays only while its area is open to them.
-		zone, ok, err := s.zones.covering(name)
-		if err != nil {
-			return err
-		}
-		if !ok || !zone.allowsDevelopers(name) {
-			return fmt.Errorf("%s is no longer in a DNS zone an admin opened to developers; an admin can re-add it, or remove it", host)
-		}
-	}
 	cert, err := s.Certify(ctx, name, d.Staging, io.Discard)
 	if err != nil {
 		return err

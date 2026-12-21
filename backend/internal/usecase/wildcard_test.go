@@ -11,19 +11,12 @@ import (
 )
 
 // wildcardFixture is the base fixture with domain DNS and wildcard
-// certificates wired in, and apps.example.com opened to developers.
+// certificates wired in.
 func wildcardFixture(t *testing.T) baseFixture {
 	t.Helper()
 	f := newBaseFixture(t)
 	f.svc.servers.UseDNS(f.zones, f.dns)
 	f.svc.servers.UseCertificates(f.svc)
-	zones, err := f.zones.List()
-	if err != nil || len(zones) != 1 {
-		t.Fatalf("zones = %v, %v", zones, err)
-	}
-	if _, err := f.zones.SetDeveloperDomains(zones[0].ID, []string{"apps.example.com"}); err != nil {
-		t.Fatal(err)
-	}
 	return f
 }
 
@@ -74,7 +67,7 @@ func TestWildcard_Refusals(t *testing.T) {
 		host string
 		want string
 	}{
-		{"developer outside the opened domains", devCtx, "*.shop.example.com", "hasn't opened"},
+		{"developer's wildcard over the whole zone", devCtx, "*.example.com", "only an admin"},
 		{"no connected zone", adminCtx, "*.other.org", "connected to berth"},
 		{"the server's own base domain", adminCtx, "*.base.example.com", "base domain already"},
 	}
@@ -90,8 +83,11 @@ func TestWildcard_Refusals(t *testing.T) {
 			}
 		})
 	}
-	if err := f.svc.servers.AddDomain(adminCtx, "s1", DomainInput{Host: "*.shop.example.com", Upstream: "3000"}, io.Discard); err != nil {
-		t.Errorf("an admin may use the whole zone: %v", err)
+	if err := f.svc.servers.AddDomain(adminCtx, "s1", DomainInput{Host: "*.example.com", Upstream: "3000"}, io.Discard); err != nil {
+		t.Errorf("an admin may add the wildcard over the zone: %v", err)
+	}
+	if err := f.svc.servers.AddDomain(devCtx, "s1", DomainInput{Host: "*.shop.example.com", Upstream: "3000"}, io.Discard); err != nil {
+		t.Errorf("a developer may add a wildcard anywhere else in the zone: %v", err)
 	}
 	if err := validateDomain(DomainInput{Host: "*.x.example.com", Aliases: []string{"y.example.com"}, Upstream: "3000"}); err == nil {
 		t.Error("a wildcard takes no aliases")
@@ -226,7 +222,7 @@ func TestWildcard_ReAddKeepsAValidCertificate(t *testing.T) {
 		t.Error("a wildcard domain must not set the shared account's contact")
 	}
 	got, _ := f.store.Get("s1")
-	if got.Domains[0].Upstream != "4000" || !got.Domains[0].ByAdmin {
+	if got.Domains[0].Upstream != "4000" {
 		t.Errorf("domain = %+v", got.Domains[0])
 	}
 }
@@ -269,29 +265,5 @@ func TestWildcard_FailedAddLeavesNothingBehind(t *testing.T) {
 	}
 	if got, _ := f.store.Get("s1"); len(got.Domains) != 0 {
 		t.Errorf("domains = %+v", got.Domains)
-	}
-}
-
-func TestWildcard_RenewalStopsWhenTheAreaIsClosedToDevelopers(t *testing.T) {
-	f := wildcardFixture(t)
-	if err := f.svc.servers.AddDomain(devCtx, "s1", DomainInput{Host: "*.c.apps.example.com", Upstream: "3000"}, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.svc.servers.AddDomain(adminCtx, "s1", DomainInput{Host: "*.c.example.com", Upstream: "3000"}, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	zones, _ := f.zones.List()
-	if _, err := f.zones.SetDeveloperDomains(zones[0].ID, nil); err != nil {
-		t.Fatal(err)
-	}
-	f.svc.now = func() time.Time { return certExpiry.Add(-10 * 24 * time.Hour) }
-	f.svc.maintain(context.Background())
-
-	var renewed []string
-	for _, r := range f.issuer.reqs[2:] {
-		renewed = append(renewed, r.Names[0])
-	}
-	if len(renewed) != 1 || renewed[0] != "*.c.example.com" {
-		t.Errorf("renewed %v, want only the admin's wildcard", renewed)
 	}
 }

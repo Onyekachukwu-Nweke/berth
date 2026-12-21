@@ -180,10 +180,11 @@ func run() error {
 	dnsClient := dns.NewClient()
 	zoneSvc := usecase.NewDNSZoneService(keyStore, dnsClient, serverStore)
 	baseDomainSvc := usecase.NewBaseDomainService(serverSvc, zoneSvc, dnsClient, letsencrypt.NewIssuer(), deploymentStore, keyStore, logger)
-	// Domains added in a connected zone get their DNS record from Berth: an
-	// admin's in any zone, a developer's only under the domains an admin opened
-	// to developers. A record pointing elsewhere is never replaced unless an
-	// admin asks. Domains outside connected zones are pointed by hand.
+	// Domains added in a connected zone get their DNS record from Berth,
+	// whoever adds them, except the zone's main names (the domain, www and
+	// the wildcard over it), which are admins'. A record that exists and
+	// points elsewhere is never replaced unless an admin asks. Domains outside
+	// connected zones are pointed by hand.
 	serverSvc.UseDNS(zoneSvc, dnsClient)
 	// Wildcard domains (*.client.example.com, at any depth) get their
 	// certificate from Berth over DNS-01, through the same connected zones.

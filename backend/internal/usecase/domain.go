@@ -56,9 +56,6 @@ type Domain struct {
 	// Staging marks a wildcard domain's certificate as from Let's Encrypt's
 	// staging CA, so renewals use it too.
 	Staging bool `json:"staging,omitempty"`
-	// ByAdmin marks a wildcard domain an admin added. A developer's is renewed
-	// only while an admin still opens its area to developers.
-	ByAdmin bool `json:"byAdmin,omitempty"`
 }
 
 // wildcardCovers reports whether wildcard domain host (*.x) serves name: one

@@ -77,9 +77,9 @@ func (s *ServerService) UseCertificates(c WildcardCertifier) {
 	s.certs = c
 }
 
-// checkWildcard refuses a wildcard domain Berth can't get a certificate for:
-// one outside every connected zone, a developer's outside the domains opened
-// to developers, or the server's own base domain again.
+// checkWildcard refuses a wildcard domain Berth can't get a certificate for,
+// one outside every connected zone, or the server's own base domain again; and
+// a developer's over a whole zone, which is an admin's to add.
 func (s *ServerService) checkWildcard(ctx context.Context, server Server, host string) error {
 	name := strings.TrimPrefix(host, "*.")
 	if server.BaseDomain != nil && name == server.BaseDomain.Name {
@@ -96,8 +96,8 @@ func (s *ServerService) checkWildcard(ctx context.Context, server Server, host s
 	if !ok {
 		return forbidden("a wildcard domain's certificate is proved through DNS, so %s must be in a DNS zone connected to berth: %s", host, how)
 	}
-	if user, _ := UserFrom(ctx); !user.IsAdmin && !zone.allowsDevelopers(name) {
-		return forbidden("berth manages %s, but an admin hasn't opened %s to developers", zone.Name, host)
+	if user, _ := UserFrom(ctx); !user.IsAdmin && zone.adminOnly(host) {
+		return forbidden("%s would serve every unused name in %s, so only an admin may add it", host, zone.Name)
 	}
 	return nil
 }
@@ -109,10 +109,10 @@ func (s *ServerService) UseDNS(zones *DNSZoneService, records DNSRecords) {
 	s.dns = records
 }
 
-// planDNS works out each name's DNS for a domain on server. It only reads. An
-// admin may use any connected zone; anyone else only the domains an admin
-// opened to developers. Nobody's domain replaces a record that points
-// elsewhere, except an admin's who asked to (replace).
+// planDNS works out each name's DNS for a domain on server. It only reads.
+// Anyone who deploys may use any name in a connected zone, except the few only
+// an admin may add (adminOnly). Nobody's domain replaces a record that exists
+// and points elsewhere, except an admin's who asked to (replace).
 func (s *ServerService) planDNS(ctx context.Context, server Server, names []string, replace bool) (dnsPlan, error) {
 	servers, err := s.store.List()
 	if err != nil {
@@ -157,8 +157,8 @@ func (s *ServerService) planDNS(ctx context.Context, server Server, names []stri
 			plan.steps = append(plan.steps, byHand(name, ""))
 			continue
 		}
-		if !user.IsAdmin && !zone.allowsDevelopers(name) {
-			plan.steps = append(plan.steps, byHand(name, fmt.Sprintf(" (berth manages %s, but an admin hasn't opened this name to developers)", zone.Name)))
+		if !user.IsAdmin && zone.adminOnly(name) {
+			plan.steps = append(plan.steps, DNSStep{Name: name, Action: DNSConflict, Detail: fmt.Sprintf("only an admin may add %s, one of %s's main names; ask an admin", name, zone.Name)})
 			continue
 		}
 
@@ -193,12 +193,10 @@ func (s *ServerService) planDNS(ctx context.Context, server Server, names []stri
 				}
 			}
 			plan.writes = append(plan.writes, dnsWrite{cred: cred, rec: want, clear: drop})
+		case user.IsAdmin:
+			plan.steps = append(plan.steps, DNSStep{Name: name, Action: DNSConflict, Detail: fmt.Sprintf("a record already exists for %s (it points at %s); berth won't replace it unless you choose to replace it here", name, describe(elsewhere))})
 		default:
-			next := "ask an admin, or change it at your DNS host"
-			if user.IsAdmin {
-				next = "choose to replace the existing record to point it here"
-			}
-			plan.steps = append(plan.steps, DNSStep{Name: name, Action: DNSConflict, Detail: fmt.Sprintf("%s already points at %s; berth won't replace a record that points elsewhere: %s", name, describe(elsewhere), next)})
+			plan.steps = append(plan.steps, DNSStep{Name: name, Action: DNSConflict, Detail: fmt.Sprintf("a record already exists for %s (it points at %s); ask an admin", name, describe(elsewhere))})
 		}
 	}
 	return plan, nil
@@ -342,9 +340,6 @@ func (s *ServerService) configureDomain(ctx context.Context, server Server, key 
 
 	d := in.toDomain()
 	d.CertExpires = expires
-	if user, _ := UserFrom(ctx); wildcard && user.IsAdmin {
-		d.ByAdmin = true
-	}
 	d.Deployment = deployment
 	d.ManagedDNS = keptManagedDNS(server.Domains, in, managed)
 	server.Domains = upsertDomain(server.Domains, d)

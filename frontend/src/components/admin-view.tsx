@@ -93,19 +93,11 @@ export function AdminView({ initial }: { initial: AdminData }) {
   // Per-server "add environment" box on the servers card.
   const [serverEnv, setServerEnv] = useState<Record<string, string>>({});
   const [newSource, setNewSource] = useState({ account: "", pattern: "" });
-  const [newZone, setNewZone] = useState<{ provider: DnsZone["provider"]; name: string; token: string; developers: string }>({
+  const [newZone, setNewZone] = useState<{ provider: DnsZone["provider"]; name: string; token: string }>({
     provider: "cloudflare",
     name: "",
     token: "",
-    developers: "",
   });
-  // Per-zone edit box for the domains developers may use, while open.
-  const [zoneDevs, setZoneDevs] = useState<Record<string, string>>({});
-  const splitList = (v: string) =>
-    v
-      .split(/[\s,]+/)
-      .map((x) => x.trim())
-      .filter(Boolean);
 
   // A rule may only point at a shared server or one the client owns.
   const serversFor = (clientId: string) =>
@@ -337,7 +329,7 @@ export function AdminView({ initial }: { initial: AdminData }) {
 
       <Card
         title="dns zones"
-        hint="domains berth may write DNS records in. admins' domains in a connected zone get their record from berth, and a server can get a base domain there. developers' domains get theirs only under the domains you open to them below; anywhere else they point DNS by hand. a record that points elsewhere is never replaced unless an admin asks. the token stays sealed in berth and never reaches a server."
+        hint="domains berth may write DNS records in. once a domain is connected, anyone who deploys can add names in it, wildcards too, and berth creates their DNS records. a name that already has a record is never replaced unless an admin chooses to. the domain itself, its www and the wildcard over the whole domain are for admins only. a server can get a base domain here too. the token stays sealed in berth and never reaches a server."
       >
         {dnsZones === null ? (
           <p className="mb-4 text-[13px] text-err">couldn&apos;t read the DNS zones</p>
@@ -347,8 +339,6 @@ export function AdminView({ initial }: { initial: AdminData }) {
           <ul className="mb-4 divide-y divide-line text-[13px]">
             {dnsZones.map((z) => {
               const users = servers.filter((s) => s.baseDomain?.zoneId === z.id);
-              const editing = zoneDevs[z.id];
-              const devs = z.developerDomains ?? [];
               return (
                 <li key={z.id} className="py-2">
                   <div className="flex items-center gap-3">
@@ -371,55 +361,9 @@ export function AdminView({ initial }: { initial: AdminData }) {
                       remove
                     </button>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="text-muted">developers:</span>
-                    {editing === undefined ? (
-                      <>
-                        <span className={devs.length ? "text-cream" : "text-faint"}>
-                          {devs.length ? devs.map((d) => `${d} and below`).join(", ") : "admins only"}
-                        </span>
-                        <button
-                          className="text-muted hover:text-cream"
-                          onClick={() => setZoneDevs({ ...zoneDevs, [z.id]: devs.join(", ") })}
-                        >
-                          change
-                        </button>
-                      </>
-                    ) : (
-                      <form
-                        className="flex flex-1 flex-wrap gap-2"
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          if (await call("PUT", `/api/dns/zones/${z.id}`, { developerDomains: splitList(editing) })) {
-                            const next = { ...zoneDevs };
-                            delete next[z.id];
-                            setZoneDevs(next);
-                          }
-                        }}
-                      >
-                        <input
-                          className={`${input} min-w-64 flex-1`}
-                          placeholder={`e.g. apps.${z.name} (empty: admins only)`}
-                          value={editing}
-                          onChange={(e) => setZoneDevs({ ...zoneDevs, [z.id]: e.target.value })}
-                        />
-                        <button className={button} disabled={busy}>
-                          save
-                        </button>
-                        <button
-                          type="button"
-                          className="text-muted hover:text-cream"
-                          onClick={() => {
-                            const next = { ...zoneDevs };
-                            delete next[z.id];
-                            setZoneDevs(next);
-                          }}
-                        >
-                          cancel
-                        </button>
-                      </form>
-                    )}
-                  </div>
+                  <p className="mt-1.5 text-[12px] text-faint">
+                    admins only: {z.name}, www.{z.name}, *.{z.name}
+                  </p>
                 </li>
               );
             })}
@@ -429,8 +373,8 @@ export function AdminView({ initial }: { initial: AdminData }) {
           className="flex flex-wrap gap-2"
           onSubmit={async (e) => {
             e.preventDefault();
-            const body = { provider: newZone.provider, name: newZone.name, token: newZone.token, developerDomains: splitList(newZone.developers) };
-            if (await call("POST", "/api/dns/zones", body)) setNewZone({ ...newZone, name: "", token: "", developers: "" });
+            const body = { provider: newZone.provider, name: newZone.name, token: newZone.token };
+            if (await call("POST", "/api/dns/zones", body)) setNewZone({ ...newZone, name: "", token: "" });
           }}
         >
           <select
@@ -454,12 +398,6 @@ export function AdminView({ initial }: { initial: AdminData }) {
             placeholder="API token"
             value={newZone.token}
             onChange={(e) => setNewZone({ ...newZone, token: e.target.value })}
-          />
-          <input
-            className={`${input} min-w-64 flex-1`}
-            placeholder={`developers may use (optional), e.g. apps.${newZone.name || "example.com"}`}
-            value={newZone.developers}
-            onChange={(e) => setNewZone({ ...newZone, developers: e.target.value })}
           />
           <button className={button} disabled={busy || !newZone.name || !newZone.token}>
             {busy ? "checking…" : "connect"}

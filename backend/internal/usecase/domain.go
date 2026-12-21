@@ -56,6 +56,21 @@ type Domain struct {
 	// Staging marks a wildcard domain's certificate as from Let's Encrypt's
 	// staging CA, so renewals use it too.
 	Staging bool `json:"staging,omitempty"`
+	// ByAdmin marks a wildcard domain an admin added. A developer's is renewed
+	// only while an admin still opens its area to developers.
+	ByAdmin bool `json:"byAdmin,omitempty"`
+}
+
+// wildcardCovers reports whether wildcard domain host (*.x) serves name: one
+// label directly under x, which is what nginx and Traefik route to it and its
+// certificate covers.
+func wildcardCovers(host, name string) bool {
+	suffix, ok := strings.CutPrefix(host, "*.")
+	if !ok {
+		return false
+	}
+	label, ok := strings.CutSuffix(name, "."+suffix)
+	return ok && label != "" && !strings.Contains(label, ".")
 }
 
 // wildcard reports whether d is a wildcard domain.
@@ -191,8 +206,9 @@ func domainScript(proxy string, in DomainInput) (string, error) {
 	return nginx.Script(in.config())
 }
 
-// removeDomainScript is the script that stops serving host behind proxy.
-func removeDomainScript(proxy, host string) string {
+// removeDomainScript is the script that stops serving host on server.
+func removeDomainScript(server Server, host string) string {
+	proxy := server.ProxyOf()
 	var script string
 	if proxy == ProxyTraefik {
 		script = traefik.RemoveScript(traefik.Config{Domain: host})
@@ -203,13 +219,31 @@ func removeDomainScript(proxy, host string) string {
 		}
 		script = nginx.RemoveScript(c)
 	}
-	if isWildcard(host) {
+	if name, ok := ownWildcardCert(server, host); ok {
 		// The wildcard's own certificate goes with it, after the site that
 		// used it.
-		name := strings.TrimPrefix(host, "*.")
-		script += fmt.Sprintf("rm -f %q\nrm -rf %q\n", traefik.CertificatesPath(name), certDir(name))
+		script += wildcardCertCleanup(name)
 	}
 	return script
+}
+
+// ownWildcardCert returns the name whose certificate folder belongs to the
+// wildcard domain host on server alone: it is a stored wildcard domain, and
+// not the server's base domain, whose certificate lives in the same place.
+func ownWildcardCert(server Server, host string) (string, bool) {
+	if !isWildcard(host) || !slices.ContainsFunc(server.Domains, func(d Domain) bool { return d.Host == host && !d.Base }) {
+		return "", false
+	}
+	name := strings.TrimPrefix(host, "*.")
+	if server.BaseDomain != nil && server.BaseDomain.Name == name {
+		return "", false
+	}
+	return name, true
+}
+
+// wildcardCertCleanup deletes the certificate installed for *.name.
+func wildcardCertCleanup(name string) string {
+	return fmt.Sprintf("rm -f %q\nrm -rf %q\n", traefik.CertificatesPath(name), certDir(name))
 }
 
 // toDomain records the input as a stored Domain (without the staging flag, which
@@ -325,7 +359,7 @@ func (s *ServerService) RemoveDomain(ctx context.Context, id, host string, out i
 	}
 
 	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
-	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
+	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server, host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
 	}
 	if i := slices.IndexFunc(server.Domains, func(d Domain) bool { return strings.EqualFold(d.Host, host) }); i >= 0 {

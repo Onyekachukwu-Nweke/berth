@@ -28,7 +28,7 @@ import { StreamLog } from "@/components/stream-log";
 import { ConfirmAction } from "@/components/confirm-action";
 import type { Source } from "@/lib/data";
 import { clearCachedRepos, fetchRepos, readCachedRepos, writeCachedRepos } from "@/lib/repo-cache";
-import { type DomainPreview, dnsConflicts, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
+import { type DomainPreview, dnsConflicts, domainAddSummary, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
 import { DnsPlan } from "@/components/domain-dns";
 import type { Domain, ServerStatus, ServerView, SetupOption } from "@/lib/servers";
 
@@ -1009,9 +1009,8 @@ export function NewDeployment({
           <>
             berth will configure <span className="text-cream">{confirmDomain.server.name}</span>{" "}to
             front <span className="text-cream">{confirmDomain.value.host}</span>{" "}on https, proxying to
-            your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>. it
-            {confirmDomain.server.proxy === "traefik" ? "routes it through Traefik, which obtains" : "installs nginx if needed, writes the vhost below, and obtains"}{" "}a Let&apos;s Encrypt
-            {confirmDomain.value.host.startsWith("*.") ? " wildcard certificate over DNS" : " certificate over http"}. nothing runs until you confirm.
+            your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>.{" "}
+            {`${domainAddSummary(confirmDomain.server.proxy, confirmDomain.value.host)} nothing runs until you confirm.`}
             {!domainPreviewLoading && (
               <DnsPlan
                 steps={domainPreview?.dns}

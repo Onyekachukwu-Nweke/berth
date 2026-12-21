@@ -295,6 +295,9 @@ type ServerService struct {
 	// certs, when set (UseCertificates), obtains wildcard domains'
 	// certificates.
 	certs WildcardCertifier
+	// certsIssued is when each developer last had wildcard certificates
+	// issued, for devCertsPerDay. Guarded by mu.
+	certsIssued map[string][]time.Time
 
 	mu        sync.Mutex
 	settingUp map[string]bool // server ids with a bootstrap/apply in flight

@@ -142,3 +142,19 @@ func TestEnsureMountsInstalledCertificates(t *testing.T) {
 		}
 	}
 }
+
+func TestRoute_WildcardRanksBelowExactNames(t *testing.T) {
+	w := Config{Domain: "*.c.example.com", Upstream: "3000", SharedCert: true}
+	r := Route(w)
+	for _, want := range []string{"priority: 1", "_star-c-example-com:", "HostRegexp(`^[^.]+\\\\.c\\\\.example\\\\.com$`)"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("wildcard route missing %q:\n%s", want, r)
+		}
+	}
+	if strings.Contains(Route(Config{Domain: "app.c.example.com", Upstream: "3000"}), "priority") {
+		t.Error("an exact name keeps Traefik's default priority")
+	}
+	if RoutePath(w) == RoutePath(Config{Domain: "star.c.example.com"}) {
+		t.Error("a wildcard's route file must be its own")
+	}
+}

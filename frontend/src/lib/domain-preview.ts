@@ -87,3 +87,13 @@ export async function fetchDomainPreview(
 export function deploymentPath(d: { owner: string; repo: string; environment: string }): string {
   return [d.owner, d.repo, d.environment].map(encodeURIComponent).join("/");
 }
+
+// domainAddSummary says how adding host sets it up: the proxy, and where its
+// certificate comes from. A wildcard's is proved over DNS by Berth itself.
+export function domainAddSummary(proxy: string | undefined, host: string): string {
+  const traefik = proxy === "traefik";
+  if (host.startsWith("*.")) {
+    return `it ${traefik ? "routes it through Traefik" : "installs nginx if needed and writes the vhost below"}, with a Let's Encrypt wildcard certificate berth obtains over DNS.`;
+  }
+  return `it ${traefik ? "routes it through Traefik, which obtains" : "installs nginx if needed, writes the vhost below, and obtains"} a Let's Encrypt certificate over http.`;
+}

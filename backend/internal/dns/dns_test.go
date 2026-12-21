@@ -233,3 +233,13 @@ func TestRecordsReadsContents(t *testing.T) {
 		t.Errorf("digitalocean: %v, %v", got, err)
 	}
 }
+
+func TestProbeName(t *testing.T) {
+	if got := probeName("app.example.com"); got != "app.example.com" {
+		t.Errorf("plain name changed to %s", got)
+	}
+	a, b := probeName("*.c.example.com"), probeName("*.c.example.com")
+	if !strings.HasPrefix(a, "berth-probe-") || !strings.HasSuffix(a, ".c.example.com") || strings.Count(a, ".") != 3 || a == b {
+		t.Errorf("probe names %s, %s", a, b)
+	}
+}

@@ -155,7 +155,7 @@ func (s *DeploymentDomainService) Remove(ctx context.Context, owner, repo, envir
 		return fmt.Errorf("%s belongs to another app on this server; ask an admin to remove it", host)
 	}
 
-	if runErr := s.servers.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
+	if runErr := s.servers.runner.RunAsRoot(ctx, target, removeDomainScript(server, host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
 	}
 	s.servers.releaseDNS(ctx, server, server.Domains[i], out)
@@ -217,6 +217,19 @@ func configuredPorts(d Deployment) []int {
 func claimable(domains []Domain, in DomainInput, id string, published []int) error {
 	names := append([]string{in.Host}, in.Aliases...)
 	for _, d := range domains {
+		// A wildcard and a name directly under it overlap: the name's own site
+		// would take that name's traffic from the wildcard's app, so both
+		// must be the same deployment's.
+		if !d.Base && !ownsDomain(d, id, published) {
+			for _, n := range names {
+				if wildcardCovers(d.Host, n) {
+					return fmt.Errorf("%s is served by %s, another app's wildcard domain on this server", n, d.Host)
+				}
+				if wildcardCovers(n, d.Host) {
+					return fmt.Errorf("%s would cover %s, which another app on this server serves", n, d.Host)
+				}
+			}
+		}
 		taken := append([]string{d.Host}, d.Aliases...)
 		for _, n := range names {
 			if !slices.ContainsFunc(taken, func(t string) bool { return strings.EqualFold(t, n) }) {

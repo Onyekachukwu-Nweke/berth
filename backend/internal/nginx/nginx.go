@@ -113,11 +113,12 @@ func SitePath(c Config) string {
 }
 
 // fileName is the site's file name: the primary domain, with a wildcard's
-// "*" spelled "star" so the name stays an ordinary file name.
+// "*" spelled "_star". No domain name contains "_", so a wildcard's file can't
+// be another domain's (*.x and star.x are different sites).
 func (c Config) fileName() string {
 	p := c.primary()
 	if strings.HasPrefix(p, "*.") {
-		p = "star." + strings.TrimPrefix(p, "*.")
+		p = "_star." + strings.TrimPrefix(p, "*.")
 	}
 	return p + ".conf"
 }

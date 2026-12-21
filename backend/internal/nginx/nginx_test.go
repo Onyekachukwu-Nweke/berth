@@ -170,3 +170,13 @@ func TestSharedCertSite(t *testing.T) {
 		t.Errorf("RemoveSite = %q", got)
 	}
 }
+
+func TestSitePath_WildcardHasItsOwnFile(t *testing.T) {
+	w := SitePath(Config{Domain: "*.c.example.com"})
+	if w != "/etc/nginx/sites-available/_star.c.example.com.conf" {
+		t.Errorf("path = %s", w)
+	}
+	if w == SitePath(Config{Domain: "star.c.example.com"}) {
+		t.Error("*.x and star.x must not share a file")
+	}
+}

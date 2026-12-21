@@ -89,12 +89,13 @@ func (c Config) id() string {
 	return strings.ReplaceAll(c.name(), ".", "-")
 }
 
-// name is the primary domain with a wildcard's "*" spelled "star", for file
-// and router names.
+// name is the primary domain with a wildcard's "*" spelled "_star", for file
+// and router names. No domain name contains "_", so it can't be another
+// domain's.
 func (c Config) name() string {
 	p := c.primary()
 	if strings.HasPrefix(p, "*.") {
-		return "star." + strings.TrimPrefix(p, "*.")
+		return "_star." + strings.TrimPrefix(p, "*.")
 	}
 	return p
 }
@@ -129,14 +130,24 @@ http:
     %[3]s:
       rule: "%[4]s"
       entryPoints: [websecure]
-      service: %[3]s
+      service: %[3]s%[6]s
       tls:%[5]s
   services:
     %[3]s:
       loadBalancer:
         servers:
           - url: "http://127.0.0.1:%[2]s"
-`, strings.Join(c.names(), ", "), c.upstream(), c.id(), strings.ReplaceAll(strings.Join(rules, " || "), `\`, `\\`), c.tls())
+`, strings.Join(c.names(), ", "), c.upstream(), c.id(), strings.ReplaceAll(strings.Join(rules, " || "), `\`, `\\`), c.tls(), c.priority())
+}
+
+// priority puts a wildcard's router below every other: Traefik otherwise
+// ranks routers by rule length, and the wildcard's long HostRegexp would take
+// the names under it that other domains serve. nginx already prefers them.
+func (c Config) priority() string {
+	if strings.HasPrefix(c.primary(), "*.") {
+		return "\n      priority: 1"
+	}
+	return ""
 }
 
 // tls is the router's tls block body: its own resolver, or an empty block

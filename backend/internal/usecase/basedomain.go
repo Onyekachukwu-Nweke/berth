@@ -143,7 +143,7 @@ func (s *BaseDomainService) Set(ctx context.Context, serverID string, in BaseDom
 	if !hostname.MatchString(name) {
 		return fmt.Errorf("invalid base domain %q", name)
 	}
-	if email != "" && (!strings.Contains(email, "@") || strings.ContainsAny(email, " \t\n")) {
+	if email != "" && !validEmail(email) {
 		return fmt.Errorf("invalid email %q", email)
 	}
 
@@ -350,8 +350,10 @@ func (s *BaseDomainService) markFailed(key string) {
 }
 
 // Certify obtains a wildcard certificate for *.name through the connected zone
-// that covers name, for a wildcard domain.
-func (s *BaseDomainService) Certify(ctx context.Context, name, email string, staging bool, out io.Writer) (IssuedCert, error) {
+// that covers name, for a wildcard domain. It sends no contact email: Berth's
+// Let's Encrypt account is shared, and its contact is the admins' (set with a
+// base domain), not whoever added a domain first.
+func (s *BaseDomainService) Certify(ctx context.Context, name string, staging bool, out io.Writer) (IssuedCert, error) {
 	zone, ok, err := s.zones.covering(name)
 	if err != nil {
 		return IssuedCert{}, err
@@ -359,7 +361,7 @@ func (s *BaseDomainService) Certify(ctx context.Context, name, email string, sta
 	if !ok {
 		return IssuedCert{}, fmt.Errorf("no connected DNS zone covers %s", name)
 	}
-	return s.issue(ctx, zone, BaseDomain{Name: name, Email: email, Staging: staging}, out)
+	return s.issue(ctx, zone, BaseDomain{Name: name, Staging: staging}, out)
 }
 
 // renewWildcard renews a wildcard domain's certificate and installs it.
@@ -375,7 +377,17 @@ func (s *BaseDomainService) renewWildcard(ctx context.Context, serverID, host st
 	}
 	d := server.Domains[i]
 	name := strings.TrimPrefix(host, "*.")
-	cert, err := s.Certify(ctx, name, d.Email, d.Staging, io.Discard)
+	if !d.ByAdmin {
+		// A developer's wildcard stays only while its area is open to them.
+		zone, ok, err := s.zones.covering(name)
+		if err != nil {
+			return err
+		}
+		if !ok || !zone.allowsDevelopers(name) {
+			return fmt.Errorf("%s is no longer in a DNS zone an admin opened to developers; an admin can re-add it, or remove it", host)
+		}
+	}
+	cert, err := s.Certify(ctx, name, d.Staging, io.Discard)
 	if err != nil {
 		return err
 	}
@@ -514,6 +526,11 @@ func (s *BaseDomainService) checkUnused(serverID, name string) error {
 		return fmt.Errorf("list servers: %w", err)
 	}
 	for _, other := range servers {
+		// A wildcard domain *.name would share the base domain's DNS record and
+		// certificate folder, and removing either would take both.
+		if slices.ContainsFunc(other.Domains, func(d Domain) bool { return d.Host == "*."+name }) {
+			return fmt.Errorf("*.%s is already a wildcard domain on %s; remove it first", name, other.Name)
+		}
 		if other.ID == serverID || other.BaseDomain == nil {
 			continue
 		}

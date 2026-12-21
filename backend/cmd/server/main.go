@@ -11,12 +11,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	httpadapter "github.com/Onyekachukwu-Nweke/berth/internal/adapter/http"
 	"github.com/Onyekachukwu-Nweke/berth/internal/adapter/repository"
 	"github.com/Onyekachukwu-Nweke/berth/internal/ai"
 	"github.com/Onyekachukwu-Nweke/berth/internal/config"
+	"github.com/Onyekachukwu-Nweke/berth/internal/dns"
 	"github.com/Onyekachukwu-Nweke/berth/internal/github"
+	"github.com/Onyekachukwu-Nweke/berth/internal/letsencrypt"
 	"github.com/Onyekachukwu-Nweke/berth/internal/ssh"
 	"github.com/Onyekachukwu-Nweke/berth/internal/usecase"
 )
@@ -169,11 +172,35 @@ func run() error {
 	aiCommandSvc := usecase.NewAICommandService(aiClient)
 	terminalHandler := httpadapter.NewTerminalHandler(serverExecSvc, aiCommandSvc, logger)
 
-	router := httpadapter.NewRouter(guard, authHandler, setupHandler, adminHandler, githubHandler, serversHandler, deployHandler, monitorHandler, secretsHandler, releaseHandler, terminalHandler)
+	// Base domains: admins connect DNS zones (Cloudflare, DigitalOcean) with a
+	// token sealed in the vault, and give a server a wildcard domain in one.
+	// Berth writes the wildcard record, obtains the wildcard certificate over
+	// DNS-01 itself (the token never reaches a server), installs it, and gives
+	// every deployment on the server an address under it as it is deployed.
+	dnsClient := dns.NewClient()
+	zoneSvc := usecase.NewDNSZoneService(keyStore, dnsClient, serverStore)
+	baseDomainSvc := usecase.NewBaseDomainService(serverSvc, zoneSvc, dnsClient, letsencrypt.NewIssuer(), deploymentStore, keyStore, logger)
+	// Domains added in a connected zone get their DNS record from Berth: an
+	// admin's in any zone, a developer's only under the domains an admin opened
+	// to developers. A record pointing elsewhere is never replaced unless an
+	// admin asks. Domains outside connected zones are pointed by hand.
+	serverSvc.UseDNS(zoneSvc, dnsClient)
+	// Wildcard domains (*.client.example.com, at any depth) get their
+	// certificate from Berth over DNS-01, through the same connected zones.
+	serverSvc.UseCertificates(baseDomainSvc)
+	deploySvc.UseBaseHosts(baseDomainSvc)
+	monitorSvc.UseBaseHosts(baseDomainSvc)
+	dnsHandler := httpadapter.NewDNSHandler(zoneSvc, baseDomainSvc, logger)
+
+	router := httpadapter.NewRouter(guard, authHandler, setupHandler, adminHandler, githubHandler, serversHandler, deployHandler, monitorHandler, secretsHandler, releaseHandler, terminalHandler, dnsHandler)
 	srv := httpadapter.NewServer(cfg, router)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// Renew base domain certificates before they expire, and catch up
+	// deployment addresses a deploy or delete couldn't write at the time.
+	go baseDomainSvc.Run(ctx, 5*time.Minute)
 
 	errCh := make(chan error, 1)
 	go func() {

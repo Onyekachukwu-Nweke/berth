@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,17 @@ import (
 // host before it reaches a shell.
 var hostname = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$`)
 
+// isWildcard reports whether host is a wildcard domain ("*.client.example.com"),
+// which serves every name exactly one label under it.
+func isWildcard(host string) bool {
+	return strings.HasPrefix(host, "*.")
+}
+
+// validHost accepts a plain domain or a wildcard over one.
+func validHost(host string) bool {
+	return hostname.MatchString(strings.TrimPrefix(host, "*."))
+}
+
 // Domain is a custom domain fronted by nginx + Let's Encrypt HTTPS on a server,
 // proxying to a local app port. Host is the primary name; Aliases are extra
 // names served by the same vhost and certificate (e.g. the www variant).
@@ -32,6 +44,38 @@ type Domain struct {
 	// own route, so only that deployment may change it. Empty for a domain an
 	// admin pointed at a port, or one added before domains were tagged.
 	Deployment string `json:"deployment,omitempty"`
+	// ManagedDNS are the names (the host and aliases) whose DNS record Berth
+	// wrote in a connected zone, so removing the domain removes them too.
+	ManagedDNS []string `json:"managedDns,omitempty"`
+	// Base marks a deployment's automatic address under the server's base
+	// domain. Berth adds and removes it with the deployment; nobody else may.
+	Base bool `json:"base,omitempty"`
+	// CertExpires is when a wildcard domain's certificate, which Berth
+	// obtains and renews itself, runs out. Unset for other domains.
+	CertExpires *time.Time `json:"certExpires,omitempty"`
+	// Staging marks a wildcard domain's certificate as from Let's Encrypt's
+	// staging CA, so renewals use it too.
+	Staging bool `json:"staging,omitempty"`
+	// ByAdmin marks a wildcard domain an admin added. A developer's is renewed
+	// only while an admin still opens its area to developers.
+	ByAdmin bool `json:"byAdmin,omitempty"`
+}
+
+// wildcardCovers reports whether wildcard domain host (*.x) serves name: one
+// label directly under x, which is what nginx and Traefik route to it and its
+// certificate covers.
+func wildcardCovers(host, name string) bool {
+	suffix, ok := strings.CutPrefix(host, "*.")
+	if !ok {
+		return false
+	}
+	label, ok := strings.CutSuffix(name, "."+suffix)
+	return ok && label != "" && !strings.Contains(label, ".")
+}
+
+// wildcard reports whether d is a wildcard domain.
+func (d Domain) wildcard() bool {
+	return isWildcard(d.Host)
 }
 
 // DomainInput is what the operator supplies to point a domain at an app. Staging
@@ -43,6 +87,14 @@ type DomainInput struct {
 	Upstream string
 	Email    string
 	Staging  bool
+	// ReplaceDNS lets an admin's domain replace DNS records that point
+	// elsewhere. Ignored for anyone else.
+	ReplaceDNS bool
+}
+
+// names is the host followed by the aliases.
+func (in DomainInput) names() []string {
+	return append([]string{in.Host}, in.Aliases...)
 }
 
 // DomainArtifacts is exactly what configuring a domain will write and run on the
@@ -57,6 +109,8 @@ type DomainArtifacts struct {
 	TLSConfig  string `json:"tlsConfig"`
 	StaticPath string `json:"staticPath,omitempty"`
 	Script     string `json:"script"`
+	// DNS is what adding the domain will do about each name's DNS record.
+	DNS []DNSStep `json:"dns"`
 }
 
 // normalize trims and lower-cases the host and aliases (DNS is case-insensitive),
@@ -92,8 +146,11 @@ func validEmail(s string) bool {
 // validateDomain rejects anything that is not a clean FQDN, a valid port, or a
 // plausible email before it reaches the server's shell.
 func validateDomain(in DomainInput) error {
-	if !hostname.MatchString(in.Host) {
+	if !validHost(in.Host) {
 		return fmt.Errorf("invalid domain %q", in.Host)
+	}
+	if isWildcard(in.Host) && len(in.Aliases) > 0 {
+		return fmt.Errorf("a wildcard domain takes no extra names; add %s as a domain of its own", strings.Join(in.Aliases, ", "))
 	}
 	for _, a := range in.Aliases {
 		if !hostname.MatchString(a) {
@@ -114,13 +171,18 @@ func validateDomain(in DomainInput) error {
 
 // config maps a normalized DomainInput onto the nginx generator's config.
 func (in DomainInput) config() nginx.Config {
-	return nginx.Config{
+	c := nginx.Config{
 		Domain:   in.Host,
 		Aliases:  in.Aliases,
 		Upstream: in.Upstream,
 		Email:    in.Email,
 		Staging:  in.Staging,
 	}
+	if isWildcard(in.Host) {
+		// Served with the wildcard certificate Berth installs, not certbot's.
+		c.CertDir = certDir(strings.TrimPrefix(in.Host, "*."))
+	}
+	return c
 }
 
 // traefikConfig maps a normalized DomainInput onto the Traefik generator's config.
@@ -131,6 +193,8 @@ func (in DomainInput) traefikConfig() traefik.Config {
 		Upstream: in.Upstream,
 		Email:    in.Email,
 		Staging:  in.Staging,
+		// A wildcard uses the certificate Berth installs.
+		SharedCert: isWildcard(in.Host),
 	}
 }
 
@@ -142,12 +206,44 @@ func domainScript(proxy string, in DomainInput) (string, error) {
 	return nginx.Script(in.config())
 }
 
-// removeDomainScript is the script that stops serving host behind proxy.
-func removeDomainScript(proxy, host string) string {
+// removeDomainScript is the script that stops serving host on server.
+func removeDomainScript(server Server, host string) string {
+	proxy := server.ProxyOf()
+	var script string
 	if proxy == ProxyTraefik {
-		return traefik.RemoveScript(traefik.Config{Domain: host})
+		script = traefik.RemoveScript(traefik.Config{Domain: host})
+	} else {
+		c := nginx.Config{Domain: host}
+		if isWildcard(host) {
+			c.CertDir = certDir(strings.TrimPrefix(host, "*."))
+		}
+		script = nginx.RemoveScript(c)
 	}
-	return nginx.RemoveScript(nginx.Config{Domain: host})
+	if name, ok := ownWildcardCert(server, host); ok {
+		// The wildcard's own certificate goes with it, after the site that
+		// used it.
+		script += wildcardCertCleanup(name)
+	}
+	return script
+}
+
+// ownWildcardCert returns the name whose certificate folder belongs to the
+// wildcard domain host on server alone: it is a stored wildcard domain, and
+// not the server's base domain, whose certificate lives in the same place.
+func ownWildcardCert(server Server, host string) (string, bool) {
+	if !isWildcard(host) || !slices.ContainsFunc(server.Domains, func(d Domain) bool { return d.Host == host && !d.Base }) {
+		return "", false
+	}
+	name := strings.TrimPrefix(host, "*.")
+	if server.BaseDomain != nil && server.BaseDomain.Name == name {
+		return "", false
+	}
+	return name, true
+}
+
+// wildcardCertCleanup deletes the certificate installed for *.name.
+func wildcardCertCleanup(name string) string {
+	return fmt.Sprintf("rm -f %q\nrm -rf %q\n", traefik.CertificatesPath(name), certDir(name))
 }
 
 // toDomain records the input as a stored Domain (without the staging flag, which
@@ -159,21 +255,24 @@ func (in DomainInput) toDomain() Domain {
 		Upstream:  in.Upstream,
 		Email:     in.Email,
 		CreatedAt: time.Now().UTC(),
+		Staging:   isWildcard(in.Host) && in.Staging,
 	}
 }
 
 // PreviewDomain renders what configuring a domain on server id would write and
 // run, from the input alone: no SSH, no side effects. The server only decides
 // which proxy the preview is for; an unknown id previews nginx.
-func (s *ServerService) PreviewDomain(id string, in DomainInput) (DomainArtifacts, error) {
+func (s *ServerService) PreviewDomain(ctx context.Context, id string, in DomainInput) (DomainArtifacts, error) {
 	in = in.normalize()
 	if err := validateDomain(in); err != nil {
 		return DomainArtifacts{}, err
 	}
 	proxy := ProxyNginx
+	var dns []DNSStep
 	if id != "" {
 		if server, err := s.store.Get(id); err == nil {
 			proxy = server.ProxyOf()
+			dns = s.previewDNS(ctx, server, in)
 		}
 	}
 	if proxy == ProxyTraefik {
@@ -185,6 +284,7 @@ func (s *ServerService) PreviewDomain(id string, in DomainInput) (DomainArtifact
 			TLSConfig:  traefik.Static(c.Email),
 			StaticPath: traefik.StaticPath,
 			Script:     traefik.Script(c),
+			DNS:        dns,
 		}, nil
 	}
 	cfg := in.config()
@@ -206,6 +306,7 @@ func (s *ServerService) PreviewDomain(id string, in DomainInput) (DomainArtifact
 		HTTPConfig: httpConf,
 		TLSConfig:  tlsConf,
 		Script:     script,
+		DNS:        dns,
 	}, nil
 }
 
@@ -228,21 +329,13 @@ func (s *ServerService) AddDomain(ctx context.Context, id string, in DomainInput
 	}
 	defer s.unlock(id)
 
-	script, err := domainScript(server.ProxyOf(), in)
-	if err != nil {
-		return err
+	for _, d := range server.Domains {
+		if d.Base && slices.ContainsFunc(in.names(), func(n string) bool { return strings.EqualFold(n, d.Host) }) {
+			return fmt.Errorf("%s is an automatic address under the server's base domain; pick another name", d.Host)
+		}
 	}
 
-	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
-	if runErr := s.runner.RunAsRoot(ctx, target, script, out); runErr != nil {
-		return fmt.Errorf("configure domain: %w", runErr)
-	}
-
-	server.Domains = upsertDomain(server.Domains, in.toDomain())
-	if err := s.store.Save(server); err != nil {
-		return fmt.Errorf("save server: %w", err)
-	}
-	return nil
+	return s.configureDomain(ctx, server, key, in, "", out)
 }
 
 // RemoveDomain tears a domain's nginx vhost and certificate back down on the
@@ -251,7 +344,7 @@ func (s *ServerService) AddDomain(ctx context.Context, id string, in DomainInput
 // teardown script tolerates missing files.
 func (s *ServerService) RemoveDomain(ctx context.Context, id, host string, out io.Writer) error {
 	host = strings.ToLower(strings.TrimSpace(host))
-	if !hostname.MatchString(host) {
+	if !validHost(host) {
 		return fmt.Errorf("invalid domain %q", host)
 	}
 
@@ -261,9 +354,16 @@ func (s *ServerService) RemoveDomain(ctx context.Context, id, host string, out i
 	}
 	defer s.unlock(id)
 
+	if slices.ContainsFunc(server.Domains, func(d Domain) bool { return d.Base && strings.EqualFold(d.Host, host) }) {
+		return errBaseHost(host)
+	}
+
 	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
-	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
+	if runErr := s.runner.RunAsRoot(ctx, target, removeDomainScript(server, host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
+	}
+	if i := slices.IndexFunc(server.Domains, func(d Domain) bool { return strings.EqualFold(d.Host, host) }); i >= 0 {
+		s.releaseDNS(ctx, server, server.Domains[i], out)
 	}
 
 	server.Domains = removeDomain(server.Domains, host)
@@ -293,18 +393,45 @@ func (s *ServerService) SetProxy(ctx context.Context, id, proxy string, out io.W
 		return nil
 	}
 
+	// Automatic addresses keep the base domain's wildcard certificate, which is
+	// already on the server; Traefik is told about it, nginx reads it directly.
+	certs := ""
+	if server.BaseDomain != nil {
+		certs = certDir(server.BaseDomain.Name)
+	}
 	var script string
 	if proxy == ProxyTraefik {
 		configs := make([]traefik.Config, 0, len(server.Domains))
 		for _, d := range server.Domains {
-			configs = append(configs, traefik.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email})
+			configs = append(configs, traefik.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email, SharedCert: d.Base || d.wildcard()})
 		}
 		script = traefik.SwitchScript(configs)
+		// Traefik is told about every certificate Berth installed.
+		var names []string
+		if server.BaseDomain != nil {
+			names = append(names, server.BaseDomain.Name)
+		}
+		for _, d := range server.Domains {
+			if d.wildcard() {
+				names = append(names, strings.TrimPrefix(d.Host, "*."))
+			}
+		}
+		for _, name := range names {
+			script += fmt.Sprintf("cat > %q <<'MOUNTABO_TRAEFIK_CERTS'\n%sMOUNTABO_TRAEFIK_CERTS\n",
+				traefik.CertificatesPath(name), traefik.CertificatesFile(name, time.Now().UTC().Format(time.RFC3339)))
+		}
 	} else {
 		var b strings.Builder
 		b.WriteString(traefik.StopScript())
 		for _, d := range server.Domains {
-			ns, err := nginx.Script(nginx.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email})
+			cfg := nginx.Config{Domain: d.Host, Aliases: d.Aliases, Upstream: d.Upstream, Email: d.Email}
+			if d.Base {
+				cfg.CertDir = certs
+			}
+			if d.wildcard() {
+				cfg.CertDir = certDir(strings.TrimPrefix(d.Host, "*."))
+			}
+			ns, err := nginx.Script(cfg)
 			if err != nil {
 				return err
 			}
@@ -392,23 +519,33 @@ func domainBelongsTo(d Domain, dep Deployment) bool {
 	return dep.Port > 0 && d.Upstream == strconv.Itoa(dep.Port)
 }
 
-// domainFor returns dep's domain on server, preferring one tagged with it over
-// an untagged one on its port. ok is false when it has none.
+// domainFor returns dep's domain on server: one tagged with it first, then an
+// untagged one on its port, and its automatic address under the base domain
+// last, since a custom domain is the name people chose. ok is false when it
+// has none.
 func domainFor(server Server, dep Deployment) (Domain, bool) {
-	var fallback Domain
-	found := false
+	best, rank := Domain{}, 0
 	for _, d := range server.Domains {
-		if !domainBelongsTo(d, dep) {
+		// A wildcard is no single address to link to or probe.
+		if !domainBelongsTo(d, dep) || d.wildcard() {
 			continue
 		}
-		if d.Deployment != "" {
-			return d, true
+		r := 2 // untagged, on its port
+		if d.Base {
+			r = 1
+		} else if d.Deployment != "" {
+			r = 3
 		}
-		if !found {
-			fallback, found = d, true
+		if r > rank {
+			best, rank = d, r
 		}
 	}
-	return fallback, found
+	return best, rank > 0
+}
+
+// errBaseHost refuses removing a deployment's automatic address by hand.
+func errBaseHost(host string) error {
+	return fmt.Errorf("%s is an automatic address under the server's base domain; it goes when the deployment or the base domain does", host)
 }
 
 // removeDomain drops the entry for host (case-insensitive), preserving order.

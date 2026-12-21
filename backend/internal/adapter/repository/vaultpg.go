@@ -12,7 +12,9 @@ import (
 )
 
 // ErrSecretNotFound is returned by LoadSecret when no value is stored under key.
-var ErrSecretNotFound = errors.New("secret not found")
+// It is the usecase sentinel, so the application core can tell a missing value
+// from a failed read.
+var ErrSecretNotFound = usecase.ErrSecretNotFound
 
 // VaultSQL stores the platform's own credentials in Postgres, sealed with
 // AES-256-GCM under a master key that never touches the database. Each value is

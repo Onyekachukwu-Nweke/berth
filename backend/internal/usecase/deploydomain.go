@@ -46,7 +46,7 @@ func NewDeploymentDomainService(servers *ServerService, deployments DeploymentLo
 // Preview renders what adding in to the deployment would write and run, with
 // the deployment's recorded port as the upstream when none is given. It only
 // renders: the port is checked against the box when the domain is added.
-func (s *DeploymentDomainService) Preview(owner, repo, environment string, in DomainInput) (DomainArtifacts, error) {
+func (s *DeploymentDomainService) Preview(ctx context.Context, owner, repo, environment string, in DomainInput) (DomainArtifacts, error) {
 	dep, err := findDeployment(s.deployments, owner, repo, environment)
 	if err != nil {
 		return DomainArtifacts{}, err
@@ -54,7 +54,7 @@ func (s *DeploymentDomainService) Preview(owner, repo, environment string, in Do
 	if strings.TrimSpace(in.Upstream) == "" && dep.Port > 0 {
 		in.Upstream = strconv.Itoa(dep.Port)
 	}
-	return s.servers.PreviewDomain(dep.ServerID, in)
+	return s.servers.PreviewDomain(ctx, dep.ServerID, in)
 }
 
 // Add serves in on the deployment's server, proxying to one of the ports the
@@ -105,19 +105,8 @@ func (s *DeploymentDomainService) Add(ctx context.Context, owner, repo, environm
 		return err
 	}
 
-	script, err := domainScript(server.ProxyOf(), in)
-	if err != nil {
+	if err := s.servers.configureDomain(ctx, server, key, in, id, out); err != nil {
 		return err
-	}
-	if runErr := s.servers.runner.RunAsRoot(ctx, target, script, out); runErr != nil {
-		return fmt.Errorf("configure domain: %w", runErr)
-	}
-
-	d := in.toDomain()
-	d.Deployment = id
-	server.Domains = upsertDomain(server.Domains, d)
-	if err := s.servers.store.Save(server); err != nil {
-		return fmt.Errorf("save server: %w", err)
 	}
 
 	if dep.Port != port {
@@ -132,7 +121,7 @@ func (s *DeploymentDomainService) Add(ctx context.Context, owner, repo, environm
 // this deployment's. Live log to out.
 func (s *DeploymentDomainService) Remove(ctx context.Context, owner, repo, environment, host string, out io.Writer) error {
 	host = strings.ToLower(strings.TrimSpace(host))
-	if !hostname.MatchString(host) {
+	if !validHost(host) {
 		return fmt.Errorf("invalid domain %q", host)
 	}
 	dep, err := findDeployment(s.deployments, owner, repo, environment)
@@ -152,6 +141,9 @@ func (s *DeploymentDomainService) Remove(ctx context.Context, owner, repo, envir
 	if i < 0 {
 		return fmt.Errorf("%s is not a domain on this server", host)
 	}
+	if server.Domains[i].Base {
+		return errBaseHost(host)
+	}
 	var published []int
 	if server.Domains[i].Deployment == "" {
 		// Added before domains were tagged: fall back to the box.
@@ -163,9 +155,10 @@ func (s *DeploymentDomainService) Remove(ctx context.Context, owner, repo, envir
 		return fmt.Errorf("%s belongs to another app on this server; ask an admin to remove it", host)
 	}
 
-	if runErr := s.servers.runner.RunAsRoot(ctx, target, removeDomainScript(server.ProxyOf(), host), out); runErr != nil {
+	if runErr := s.servers.runner.RunAsRoot(ctx, target, removeDomainScript(server, host), out); runErr != nil {
 		return fmt.Errorf("remove domain: %w", runErr)
 	}
+	s.servers.releaseDNS(ctx, server, server.Domains[i], out)
 	server.Domains = removeDomain(server.Domains, host)
 	if err := s.servers.store.Save(server); err != nil {
 		return fmt.Errorf("save server: %w", err)
@@ -224,10 +217,26 @@ func configuredPorts(d Deployment) []int {
 func claimable(domains []Domain, in DomainInput, id string, published []int) error {
 	names := append([]string{in.Host}, in.Aliases...)
 	for _, d := range domains {
+		// A wildcard and a name directly under it overlap: the name's own site
+		// would take that name's traffic from the wildcard's app, so both
+		// must be the same deployment's.
+		if !d.Base && !ownsDomain(d, id, published) {
+			for _, n := range names {
+				if wildcardCovers(d.Host, n) {
+					return fmt.Errorf("%s is served by %s, another app's wildcard domain on this server", n, d.Host)
+				}
+				if wildcardCovers(n, d.Host) {
+					return fmt.Errorf("%s would cover %s, which another app on this server serves", n, d.Host)
+				}
+			}
+		}
 		taken := append([]string{d.Host}, d.Aliases...)
 		for _, n := range names {
 			if !slices.ContainsFunc(taken, func(t string) bool { return strings.EqualFold(t, n) }) {
 				continue
+			}
+			if d.Base {
+				return fmt.Errorf("%s is an automatic address under the server's base domain; pick another name", n)
 			}
 			if !ownsDomain(d, id, published) {
 				return fmt.Errorf("%s is already in use by another app on this server", n)

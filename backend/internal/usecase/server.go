@@ -76,6 +76,9 @@ type Server struct {
 	// Proxy is what fronts the server's domains: "nginx" (the default, also
 	// when empty) or "traefik". Changed with SetProxy, which moves the domains.
 	Proxy string `json:"proxy,omitempty"`
+	// BaseDomain, when set, gives every deployment on the server an automatic
+	// https address under it, served with one wildcard certificate.
+	BaseDomain *BaseDomain `json:"baseDomain,omitempty"`
 }
 
 // The reverse proxies a server's domains can run behind.
@@ -285,6 +288,16 @@ type ServerService struct {
 	keys      KeyMaker
 	localKeys LocalKeyProvider
 	vault     SecretVault
+	// zones and dns, when set (UseDNS), let domain changes write their own
+	// DNS records in connected zones.
+	zones *DNSZoneService
+	dns   DNSRecords
+	// certs, when set (UseCertificates), obtains wildcard domains'
+	// certificates.
+	certs WildcardCertifier
+	// certsIssued is when each developer last had wildcard certificates
+	// issued, for devCertsPerDay. Guarded by mu.
+	certsIssued map[string][]time.Time
 
 	mu        sync.Mutex
 	settingUp map[string]bool // server ids with a bootstrap/apply in flight

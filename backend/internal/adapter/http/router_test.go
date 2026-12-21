@@ -65,7 +65,7 @@ func TestRouter_NonPublicRoutesRequireASession(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	auth := usecase.NewAuthService(nil, nil, nil, nil, nil, nil, nil, nil, log)
 	g := NewGuard(auth, nil, log)
-	mux := NewRouter(g, &AuthHandler{log: log}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	mux := NewRouter(g, &AuthHandler{log: log}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	param := regexp.MustCompile(`\{[^}]+\}`)
 	for _, r := range routes(t) {

@@ -21,6 +21,11 @@ const (
 	Container = "mountabo-traefik"
 	// Image is the pinned Traefik release.
 	Image = "traefik:v3.3"
+	// HostCertsDir is where Berth installs certificates it obtained itself (a
+	// base domain's wildcard), one directory per name. It is mounted read-only
+	// into the container at containerCertsDir.
+	HostCertsDir      = "/etc/mountabo/certs"
+	containerCertsDir = "/etc/traefik/certs"
 
 	defaultUpstream = "3000"
 )
@@ -33,6 +38,9 @@ type Config struct {
 	Upstream string
 	Email    string
 	Staging  bool
+	// SharedCert routes the domain with a certificate Berth installed (see
+	// CertificatesFile) instead of asking Let's Encrypt for one of its own.
+	SharedCert bool
 }
 
 func (c Config) names() []string {
@@ -78,12 +86,34 @@ func (c Config) acmeFile() string {
 
 // id names the router and service after the primary domain.
 func (c Config) id() string {
-	return strings.ReplaceAll(c.primary(), ".", "-")
+	return strings.ReplaceAll(c.name(), ".", "-")
+}
+
+// name is the primary domain with a wildcard's "*" spelled "_star", for file
+// and router names. No domain name contains "_", so it can't be another
+// domain's.
+func (c Config) name() string {
+	p := c.primary()
+	if strings.HasPrefix(p, "*.") {
+		return "_star." + strings.TrimPrefix(p, "*.")
+	}
+	return p
+}
+
+// hostRule matches one name: Host for a plain name, and for a wildcard a
+// HostRegexp matching exactly one label in front, which is all its
+// certificate covers.
+func hostRule(n string) string {
+	if !strings.HasPrefix(n, "*.") {
+		return "Host(`" + n + "`)"
+	}
+	pattern := `^[^.]+\.` + strings.ReplaceAll(strings.TrimPrefix(n, "*."), ".", `\.`) + `$`
+	return "HostRegexp(`" + pattern + "`)"
 }
 
 // RoutePath is the dynamic config file for one domain.
 func RoutePath(c Config) string {
-	return Dir + "/dynamic/" + c.primary() + ".yml"
+	return Dir + "/dynamic/" + c.name() + ".yml"
 }
 
 // Route renders the dynamic config for one domain: a router on the HTTPS entry
@@ -92,7 +122,7 @@ func RoutePath(c Config) string {
 func Route(c Config) string {
 	rules := make([]string, 0, len(c.names()))
 	for _, n := range c.names() {
-		rules = append(rules, "Host(`"+n+"`)")
+		rules = append(rules, hostRule(n))
 	}
 	return fmt.Sprintf(`# Managed by mountabo. Routes %[1]s to the app on 127.0.0.1:%[2]s.
 http:
@@ -100,15 +130,50 @@ http:
     %[3]s:
       rule: "%[4]s"
       entryPoints: [websecure]
-      service: %[3]s
-      tls:
-        certResolver: %[5]s
+      service: %[3]s%[6]s
+      tls:%[5]s
   services:
     %[3]s:
       loadBalancer:
         servers:
           - url: "http://127.0.0.1:%[2]s"
-`, strings.Join(c.names(), ", "), c.upstream(), c.id(), strings.Join(rules, " || "), c.resolver())
+`, strings.Join(c.names(), ", "), c.upstream(), c.id(), strings.ReplaceAll(strings.Join(rules, " || "), `\`, `\\`), c.tls(), c.priority())
+}
+
+// priority puts a wildcard's router below every other: Traefik otherwise
+// ranks routers by rule length, and the wildcard's long HostRegexp would take
+// the names under it that other domains serve. nginx already prefers them.
+func (c Config) priority() string {
+	if strings.HasPrefix(c.primary(), "*.") {
+		return "\n      priority: 1"
+	}
+	return ""
+}
+
+// tls is the router's tls block body: its own resolver, or an empty block
+// so Traefik picks the installed certificate that matches the host.
+func (c Config) tls() string {
+	if c.SharedCert {
+		return " {}"
+	}
+	return "\n        certResolver: " + c.resolver()
+}
+
+// CertificatesPath is the dynamic file listing the certificate Berth installed
+// for name, so Traefik serves it to every host it covers.
+func CertificatesPath(name string) string {
+	return Dir + "/dynamic/certs-" + name + ".yml"
+}
+
+// CertificatesFile renders that dynamic file. version is written into it so a
+// renewed certificate changes the file, which makes Traefik reload it.
+func CertificatesFile(name, version string) string {
+	return fmt.Sprintf(`# Managed by mountabo. The certificate for %[1]s (%[2]s).
+tls:
+  certificates:
+    - certFile: %[3]s/%[1]s/fullchain.pem
+      keyFile: %[3]s/%[1]s/privkey.pem
+`, name, version, containerCertsDir)
 }
 
 // Static renders Traefik's static config: HTTP redirects to HTTPS, the file
@@ -160,8 +225,8 @@ log:
 func ensure(email string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `DIR=%q
-mkdir -p "$DIR/dynamic" "$DIR/acme"
-chmod 700 "$DIR/acme"
+mkdir -p "$DIR/dynamic" "$DIR/acme" %[2]q
+chmod 700 "$DIR/acme" %[2]q
 
 if systemctl is-active --quiet nginx 2>/dev/null; then
   log "stopping nginx so Traefik can take ports 80 and 443"
@@ -169,7 +234,7 @@ if systemctl is-active --quiet nginx 2>/dev/null; then
 fi
 
 CHANGED=0
-`, Dir)
+`, Dir, HostCertsDir)
 	b.WriteString("cat > \"$DIR/traefik.yml.new\" <<'MOUNTABO_TRAEFIK_STATIC'\n")
 	b.WriteString(Static(email))
 	b.WriteString("MOUNTABO_TRAEFIK_STATIC\n")
@@ -184,16 +249,20 @@ else
   rm -f "$DIR/traefik.yml.new"
 fi
 
-if [ "$CHANGED" = 1 ] || [ "$(docker inspect -f '{{.State.Running}}' %[2]s 2>/dev/null)" != "true" ]; then
+# A container started before Berth installed its own certificates lacks their
+# mount, so it is recreated too.
+if [ "$CHANGED" = 1 ] || [ "$(docker inspect -f '{{.State.Running}}' %[2]s 2>/dev/null)" != "true" ] \
+  || ! docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' %[2]s 2>/dev/null | grep -q %[5]q; then
   log "starting Traefik (%[3]s)"
   docker rm -f %[2]s >/dev/null 2>&1 || true
   docker run -d --name %[2]s --restart unless-stopped --network host \
     -v "$DIR/traefik.yml:/etc/traefik/traefik.yml:ro" \
     -v "$DIR/dynamic:/etc/traefik/dynamic:ro" \
     -v "$DIR/acme:/etc/traefik/acme" \
+    -v %[4]q:%[5]q:ro \
     %[3]s >/dev/null
 fi
-`, keep, Container, Image)
+`, keep, Container, Image, HostCertsDir, containerCertsDir)
 	return b.String()
 }
 
@@ -207,6 +276,10 @@ func writeRoute(c Config) string {
 	fmt.Fprintf(&b, "cat > %q <<'MOUNTABO_TRAEFIK_ROUTE'\n", RoutePath(c))
 	b.WriteString(Route(c))
 	b.WriteString("MOUNTABO_TRAEFIK_ROUTE\n")
+	if c.SharedCert {
+		// The certificate is already installed; there is nothing to wait for.
+		return b.String()
+	}
 	fmt.Fprintf(&b, `log "waiting for the Let's Encrypt certificate for %[1]s"
 for i in $(seq 1 40); do
   if grep -q '"main": "%[1]s"' %[2]q 2>/dev/null; then
@@ -243,6 +316,25 @@ func RemoveScript(c Config) string {
 rm -f %[2]q
 log "done, %[1]s removed"
 `, c.primary(), RoutePath(c))
+}
+
+// Ensure renders the shell that makes Traefik the server's proxy, keeping its
+// static config. It needs the log function Script's header defines.
+func Ensure() string {
+	return ensure("")
+}
+
+// SharedCertRoute renders the shell that writes one domain's route using the
+// certificate Berth installed. Traefik picks it up without a restart; Ensure
+// must have run.
+func SharedCertRoute(c Config) string {
+	c.SharedCert = true
+	return writeRoute(c)
+}
+
+// RemoveRoute renders the shell that drops a domain's route.
+func RemoveRoute(c Config) string {
+	return fmt.Sprintf("rm -f %q\n", RoutePath(c))
 }
 
 // SwitchScript moves a server from nginx to Traefik: stop nginx, start Traefik,

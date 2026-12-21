@@ -100,7 +100,7 @@ func TestRemoveDomain_RunsTeardownAndDrops(t *testing.T) {
 
 func TestPreviewDomain_RendersWithoutSideEffects(t *testing.T) {
 	svc, runner, store := readyServerSvc(t)
-	art, err := svc.PreviewDomain("s1", DomainInput{Host: "example.com", Upstream: "3000"})
+	art, err := svc.PreviewDomain(context.Background(), "s1", DomainInput{Host: "example.com", Upstream: "3000"})
 	if err != nil {
 		t.Fatalf("PreviewDomain: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestDomains_FollowTheServersProxy(t *testing.T) {
 		t.Errorf("traefik server got the wrong add script:\n%s", runner.script)
 	}
 
-	art, err := svc.PreviewDomain("s1", DomainInput{Host: "app.example.com", Upstream: "3000"})
+	art, err := svc.PreviewDomain(context.Background(), "s1", DomainInput{Host: "app.example.com", Upstream: "3000"})
 	if err != nil || art.Proxy != ProxyTraefik || !strings.Contains(art.HTTPConfig, "127.0.0.1:3000") {
 		t.Errorf("preview = %+v, %v; want a traefik route", art.Proxy, err)
 	}

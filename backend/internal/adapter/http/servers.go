@@ -285,6 +285,8 @@ func domainInput(r *nethttp.Request) usecase.DomainInput {
 		Upstream: q.Get("upstream"),
 		Email:    q.Get("email"),
 		Staging:  q.Get("staging") == "1" || q.Get("staging") == "true",
+		// Honored only for admins; the service checks.
+		ReplaceDNS: q.Get("replaceDns") == "1" || q.Get("replaceDns") == "true",
 	}
 	if raw := q.Get("aliases"); raw != "" {
 		in.Aliases = strings.Split(raw, ",")
@@ -296,7 +298,7 @@ func domainInput(r *nethttp.Request) usecase.DomainInput {
 // touching a server, so the UI can show exactly what configuring it would do.
 // ?server= picks which proxy (nginx or Traefik) the preview is for.
 func (h *ServersHandler) DomainsPreview(w nethttp.ResponseWriter, r *nethttp.Request) {
-	artifacts, err := h.svc.PreviewDomain(r.URL.Query().Get("server"), domainInput(r))
+	artifacts, err := h.svc.PreviewDomain(r.Context(), r.URL.Query().Get("server"), domainInput(r))
 	if err != nil {
 		h.writeError(w, nethttp.StatusBadRequest, err.Error())
 		return
@@ -332,13 +334,15 @@ type deploymentDomainRequest struct {
 	Email    string   `json:"email"`
 	Staging  bool     `json:"staging"`
 	Upstream string   `json:"upstream"`
+	// ReplaceDNS is honored only for admins; the service checks.
+	ReplaceDNS bool `json:"replaceDns"`
 }
 
 // DeploymentDomainPreview renders what adding a domain to the deployment would
 // write and run, from ?host=&aliases=&email=&upstream=. No server is touched.
 func (h *ServersHandler) DeploymentDomainPreview(w nethttp.ResponseWriter, r *nethttp.Request) {
 	owner, repo, environment := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("environment")
-	artifacts, err := h.domains.Preview(owner, repo, environment, domainInput(r))
+	artifacts, err := h.domains.Preview(r.Context(), owner, repo, environment, domainInput(r))
 	if errors.Is(err, usecase.ErrDeploymentNotFound) {
 		h.writeError(w, nethttp.StatusNotFound, "deployment not found")
 		return
@@ -360,7 +364,7 @@ func (h *ServersHandler) AddDeploymentDomain(w nethttp.ResponseWriter, r *nethtt
 		h.writeError(w, nethttp.StatusBadRequest, "invalid request body")
 		return
 	}
-	in := usecase.DomainInput{Host: req.Host, Aliases: req.Aliases, Email: req.Email, Staging: req.Staging, Upstream: req.Upstream}
+	in := usecase.DomainInput{Host: req.Host, Aliases: req.Aliases, Email: req.Email, Staging: req.Staging, Upstream: req.Upstream, ReplaceDNS: req.ReplaceDNS}
 	streamSSE(w, h.log, "domain is live", func(out io.Writer) error {
 		return h.domains.Add(r.Context(), owner, repo, environment, in, out)
 	})

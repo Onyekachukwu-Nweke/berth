@@ -41,7 +41,8 @@ import {
 } from "@/lib/run-steps";
 import { splitLogTimestamp, formatLogTimestamp, fetchDeploymentLogs, fetchServerLogs, type ContainerLog } from "@/lib/server-logs";
 import { classifyJobLogLine, fetchJobLogs } from "@/lib/job-logs";
-import { type DomainPreview, deploymentPath, fetchDomainPreview, formatDomainPreview } from "@/lib/domain-preview";
+import { type DomainPreview, deploymentPath, dnsConflicts, domainAddSummary, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
+import { DnsPlan } from "@/components/domain-dns";
 import { type DashboardTool, installedDashboards } from "@/lib/dashboards";
 import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth } from "@/lib/app-health";
 import { getRepoBranches } from "@/lib/branches";
@@ -284,7 +285,7 @@ export function MonitorView({
   // effect body); staleness is handled by keying the result to the host.
   useEffect(() => {
     if (!confirmDomain || confirmDomain.mode !== "add") return;
-    const host = confirmDomain.value.host;
+    const host = previewKey(confirmDomain.value);
     const ctrl = new AbortController();
     const dep = confirmDomain.deployment;
     fetchDomainPreview(confirmDomain.value, confirmDomain.server.id, ctrl.signal, dep && deploymentRef(dep))
@@ -299,7 +300,7 @@ export function MonitorView({
 
   // Derived preview for the open add-domain gate: the data when it is for the
   // current host, and a loading flag while this host's fetch is still pending.
-  const addHost = confirmDomain?.mode === "add" ? confirmDomain.value.host : null;
+  const addHost = confirmDomain?.mode === "add" ? previewKey(confirmDomain.value) : null;
   const domainPreview = addHost !== null && previewState?.host === addHost ? previewState.data : null;
   const domainPreviewLoading = addHost !== null && previewState?.host !== addHost;
 
@@ -498,13 +499,20 @@ export function MonitorView({
             <>
               berth will configure <span className="text-cream">{confirmDomain.server.name}</span>{" "}to
               front <span className="text-cream">{confirmDomain.value.host}</span>{" "}on https, proxying to
-              your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>. it
-              {confirmDomain.server.proxy === "traefik" ? "routes it through Traefik, which obtains" : "installs nginx if needed, writes the vhost below, and obtains"}{" "}a Let&apos;s Encrypt
-              certificate over http, so the domain must already point at{" "}
-              <span className="text-cream">{confirmDomain.server.ip}</span>. nothing runs until you
-              confirm.
+              your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>.{" "}
+              {`${domainAddSummary(confirmDomain.server.proxy, confirmDomain.value.host)} nothing runs until you confirm.`}
+              {!domainPreviewLoading && (
+                <DnsPlan
+                  steps={domainPreview?.dns}
+                  ip={confirmDomain.server.ip}
+                  isAdmin={isAdmin}
+                  replace={Boolean(confirmDomain.value.replaceDns)}
+                  onReplace={(replaceDns) => setConfirmDomain({ ...confirmDomain, value: { ...confirmDomain.value, replaceDns } })}
+                />
+              )}
             </>
           }
+          blocked={dnsConflicts(domainPreview).length > 0}
           loading={domainPreviewLoading}
           steps={
             domainPreview
@@ -515,7 +523,9 @@ export function MonitorView({
                     "connect to the server as the berth user over SSH (with sudo)",
                     "install nginx if it is not already present",
                     `write the nginx vhost for ${confirmDomain.value.host}`,
-                    "obtain a Let's Encrypt certificate over http and enable https",
+                    confirmDomain.value.host.startsWith("*.")
+                    ? "obtain a Let's Encrypt wildcard certificate over DNS and install it"
+                    : "obtain a Let's Encrypt certificate over http and enable https",
                     "reload nginx so the domain serves over https",
                   ]
           }
@@ -1692,7 +1702,8 @@ function DashboardCard({
   onAddDomain: (server: ServerView, value: DomainFormValue) => void;
 }) {
   const serverId = server.id;
-  const domain = (server.domains ?? []).find((d) => d.upstream === String(tool.port));
+  // A wildcard is no single address to link to.
+  const domain = (server.domains ?? []).find((d) => d.upstream === String(tool.port) && !d.host.startsWith("*."));
   const [host, setHost] = useState("");
   const cleanHost = host.trim().toLowerCase();
   const hostOk = hostRe.test(cleanHost);
@@ -2234,6 +2245,7 @@ function domainStreamUrl(t: DomainStream): string {
   if (t.value.aliases.length) qs.set("aliases", t.value.aliases.join(","));
   if (t.value.email) qs.set("email", t.value.email);
   if (t.value.staging) qs.set("staging", "1");
+  if (t.value.replaceDns) qs.set("replaceDns", "1");
   return `/api/servers/${t.server.id}/domains/add?${qs.toString()}`;
 }
 
@@ -2248,6 +2260,7 @@ function domainStreamBody(t: DomainStream): unknown {
     email: t.value.email,
     staging: t.value.staging,
     upstream: t.value.upstream,
+    replaceDns: Boolean(t.value.replaceDns),
   };
 }
 

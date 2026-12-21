@@ -1,12 +1,12 @@
 # Managed by mountabo. HTTPS virtual host for {{.ServerNames}}.
-# Terminates TLS with the Let's Encrypt certificate and proxies to the local app.
+# Terminates TLS with its Let's Encrypt certificate and proxies to the local app.
 server {
     listen 443 ssl http2;
     listen [::]:443 ssl http2;
     server_name {{.ServerNames}};
 
-    ssl_certificate     /etc/letsencrypt/live/{{.Domain}}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/{{.Domain}}/privkey.pem;
+    ssl_certificate     {{.CertPath}};
+    ssl_certificate_key {{.KeyPath}};
 
     # Self-contained TLS settings (Mozilla intermediate), so the config does not
     # depend on certbot's optional nginx snippet files being present.

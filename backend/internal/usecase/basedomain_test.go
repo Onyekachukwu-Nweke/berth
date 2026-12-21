@@ -126,7 +126,7 @@ func newBaseFixture(t *testing.T, deps ...Deployment) baseFixture {
 	_ = vault.SaveSecret(privateKeyKey("s1"), "KEY-PEM")
 	dns := newFakeDNS()
 	zones := NewDNSZoneService(vault, dns, store)
-	if _, err := zones.Add(context.Background(), "cloudflare", "example.com", "cf-token", nil); err != nil {
+	if _, err := zones.Add(context.Background(), "cloudflare", "example.com", "cf-token"); err != nil {
 		t.Fatalf("connect zone: %v", err)
 	}
 	issuer := &fakeIssuer{notAfter: certExpiry}

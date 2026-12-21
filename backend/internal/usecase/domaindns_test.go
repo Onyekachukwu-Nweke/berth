@@ -13,14 +13,13 @@ var (
 	devCtx   = WithUser(context.Background(), User{Login: "dev"})
 )
 
-// dnsServerSvc is a ready server at 1.2.3.4 with example.com connected, where
-// developers may use apps.example.com and everything under it.
+// dnsServerSvc is a ready server at 1.2.3.4 with example.com connected.
 func dnsServerSvc(t *testing.T) (*ServerService, *fakeRunner, *memServerStore, *fakeDNS) {
 	t.Helper()
 	svc, runner, store := readyServerSvc(t)
 	dns := newFakeDNS()
 	zones := NewDNSZoneService(svc.vault, dns, store)
-	if _, err := zones.Add(context.Background(), "cloudflare", "example.com", "tok", []string{"apps.example.com"}); err != nil {
+	if _, err := zones.Add(context.Background(), "cloudflare", "example.com", "tok"); err != nil {
 		t.Fatal(err)
 	}
 	svc.UseDNS(zones, dns)
@@ -62,21 +61,29 @@ func TestDomainDNS_AdminCreatesRecordsInAnyConnectedZone(t *testing.T) {
 	}
 }
 
-func TestDomainDNS_DevelopersOnlyWhereAnAdminAllowed(t *testing.T) {
+func TestDomainDNS_DevelopersUseTheZoneButNotItsMainNames(t *testing.T) {
 	svc, _, _, _ := dnsServerSvc(t)
-	got := stepsOf(devCtx, t, svc, DomainInput{Host: "shop.apps.example.com", Aliases: []string{"shop.example.com", "shop.other.org"}})
+	got := stepsOf(devCtx, t, svc, DomainInput{Host: "shop.example.com", Aliases: []string{"api.shop.example.com", "shop.other.org"}})
 	want := map[string]string{
-		"shop.apps.example.com": DNSCreate, // under a domain opened to developers
-		"shop.example.com":      DNSManual, // in the zone, but not opened to developers
-		"shop.other.org":        DNSManual, // no connected zone
+		"shop.example.com":     DNSCreate, // anywhere in a connected zone
+		"api.shop.example.com": DNSCreate, // at any depth
+		"shop.other.org":       DNSManual, // no connected zone
 	}
 	for name, action := range want {
 		if got[name] != action {
 			t.Errorf("%s: %s, want %s", name, got[name], action)
 		}
 	}
-	if a := stepsOf(adminCtx, t, svc, DomainInput{Host: "shop.example.com"}); a["shop.example.com"] != DNSCreate {
-		t.Errorf("an admin may use the whole zone: %v", a)
+	for _, name := range []string{"example.com", "www.example.com"} {
+		if d := stepsOf(devCtx, t, svc, DomainInput{Host: name}); d[name] != DNSConflict {
+			t.Errorf("%s is an admin's to add: %v", name, d)
+		}
+		if a := stepsOf(adminCtx, t, svc, DomainInput{Host: name}); a[name] != DNSCreate {
+			t.Errorf("an admin may add %s: %v", name, a)
+		}
+	}
+	if err := svc.AddDomain(devCtx, "s1", DomainInput{Host: "www.example.com", Upstream: "3000"}, io.Discard); err == nil {
+		t.Error("a developer added www")
 	}
 }
 
@@ -86,11 +93,11 @@ func TestDomainDNS_NeverReplacesARecordPointingElsewhere(t *testing.T) {
 	dns.records["CNAME www.example.com"] = "other.host.net"
 
 	err := svc.AddDomain(devCtx, "s1", DomainInput{Host: "shop.apps.example.com", Upstream: "3000"}, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "already points at A 9.9.9.9") || !strings.Contains(err.Error(), "ask an admin") {
+	if err == nil || !strings.Contains(err.Error(), "a record already exists for shop.apps.example.com (it points at A 9.9.9.9)") || !strings.Contains(err.Error(), "ask an admin") {
 		t.Fatalf("developer: %v", err)
 	}
 	err = svc.AddDomain(adminCtx, "s1", DomainInput{Host: "www.example.com", Upstream: "3000", ReplaceDNS: false}, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "replace the existing record") {
+	if err == nil || !strings.Contains(err.Error(), "unless you choose to replace it") {
 		t.Fatalf("admin without replace: %v", err)
 	}
 	// A developer asking to replace is ignored.
@@ -164,7 +171,7 @@ func TestDomainDNS_DeploymentDomainGetsItsRecord(t *testing.T) {
 	svc, _, store, _, _ := deploymentDomainSvc(t, 3000)
 	dns := newFakeDNS()
 	zones := NewDNSZoneService(svc.servers.vault, dns, store)
-	if _, err := zones.Add(context.Background(), "digitalocean", "example.com", "tok", []string{"example.com"}); err != nil {
+	if _, err := zones.Add(context.Background(), "digitalocean", "example.com", "tok"); err != nil {
 		t.Fatal(err)
 	}
 	svc.servers.UseDNS(zones, dns)
@@ -192,20 +199,5 @@ func TestDomainDNS_WithoutZonesEverythingIsManual(t *testing.T) {
 	}
 	if err := svc.AddDomain(adminCtx, "s1", DomainInput{Host: "app.example.com", Upstream: "3000"}, io.Discard); err != nil || runner.script == "" {
 		t.Fatalf("the manual way must keep working: %v", err)
-	}
-}
-
-func TestDNSZone_DeveloperDomains(t *testing.T) {
-	svc, _, _, _ := zoneSvc(t)
-	z, _ := svc.Add(context.Background(), "cloudflare", "example.com", "t", []string{" *.Apps.Example.com ", "apps.example.com", ""})
-	if !slices.Equal(z.DeveloperDomains, []string{"apps.example.com"}) {
-		t.Errorf("normalized = %v", z.DeveloperDomains)
-	}
-	if _, err := svc.SetDeveloperDomains(z.ID, []string{"evil.org"}); err == nil || !IsForbidden(err) {
-		t.Errorf("a domain outside the zone: %v", err)
-	}
-	z, err := svc.SetDeveloperDomains(z.ID, nil)
-	if err != nil || len(z.DeveloperDomains) != 0 {
-		t.Errorf("clear: %+v, %v", z, err)
 	}
 }

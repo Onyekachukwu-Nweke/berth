@@ -41,7 +41,7 @@ import {
 } from "@/lib/run-steps";
 import { splitLogTimestamp, formatLogTimestamp, fetchDeploymentLogs, fetchServerLogs, type ContainerLog } from "@/lib/server-logs";
 import { classifyJobLogLine, fetchJobLogs } from "@/lib/job-logs";
-import { type DomainPreview, deploymentPath, dnsConflicts, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
+import { type DomainPreview, deploymentPath, dnsConflicts, domainAddSummary, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
 import { DnsPlan } from "@/components/domain-dns";
 import { type DashboardTool, installedDashboards } from "@/lib/dashboards";
 import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth } from "@/lib/app-health";
@@ -499,9 +499,8 @@ export function MonitorView({
             <>
               berth will configure <span className="text-cream">{confirmDomain.server.name}</span>{" "}to
               front <span className="text-cream">{confirmDomain.value.host}</span>{" "}on https, proxying to
-              your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>. it
-              {confirmDomain.server.proxy === "traefik" ? "routes it through Traefik, which obtains" : "installs nginx if needed, writes the vhost below, and obtains"}{" "}a Let&apos;s Encrypt
-              certificate over http. nothing runs until you confirm.
+              your app on port <span className="text-cream">{confirmDomain.value.upstream}</span>.{" "}
+              {`${domainAddSummary(confirmDomain.server.proxy, confirmDomain.value.host)} nothing runs until you confirm.`}
               {!domainPreviewLoading && (
                 <DnsPlan
                   steps={domainPreview?.dns}
@@ -524,7 +523,9 @@ export function MonitorView({
                     "connect to the server as the berth user over SSH (with sudo)",
                     "install nginx if it is not already present",
                     `write the nginx vhost for ${confirmDomain.value.host}`,
-                    "obtain a Let's Encrypt certificate over http and enable https",
+                    confirmDomain.value.host.startsWith("*.")
+                    ? "obtain a Let's Encrypt wildcard certificate over DNS and install it"
+                    : "obtain a Let's Encrypt certificate over http and enable https",
                     "reload nginx so the domain serves over https",
                   ]
           }
@@ -1701,7 +1702,8 @@ function DashboardCard({
   onAddDomain: (server: ServerView, value: DomainFormValue) => void;
 }) {
   const serverId = server.id;
-  const domain = (server.domains ?? []).find((d) => d.upstream === String(tool.port));
+  // A wildcard is no single address to link to.
+  const domain = (server.domains ?? []).find((d) => d.upstream === String(tool.port) && !d.host.startsWith("*."));
   const [host, setHost] = useState("");
   const cleanHost = host.trim().toLowerCase();
   const hostOk = hostRe.test(cleanHost);

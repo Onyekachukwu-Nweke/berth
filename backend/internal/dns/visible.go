@@ -2,6 +2,8 @@ package dns
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"slices"
@@ -19,6 +21,7 @@ const visibleFor = 3 * time.Minute
 // directly avoids waiting out a public resolver's cache, and it is what Let's
 // Encrypt asks too.
 func WaitVisible(ctx context.Context, rec usecase.DNSRecord) error {
+	rec.Name = probeName(rec.Name)
 	servers, err := nameservers(ctx, rec.Name)
 	if err != nil {
 		return err
@@ -37,6 +40,19 @@ func WaitVisible(ctx context.Context, rec usecase.DNSRecord) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// probeName is the name to look up to see rec: a wildcard's own name can't be
+// asked for (Go's resolver refuses "*"), so ask for a random name under it,
+// which the nameservers answer from the wildcard.
+func probeName(name string) string {
+	rest, ok := strings.CutPrefix(name, "*.")
+	if !ok {
+		return name
+	}
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return "berth-probe-" + hex.EncodeToString(b) + "." + rest
 }
 
 // nameservers finds the authoritative nameservers of the closest zone at or

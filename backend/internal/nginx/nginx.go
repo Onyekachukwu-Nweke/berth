@@ -109,7 +109,18 @@ func (c Config) data() siteData {
 // SitePath is where the vhost config is written on the server, named after the
 // primary domain so each domain gets its own file.
 func SitePath(c Config) string {
-	return "/etc/nginx/sites-available/" + c.primary() + ".conf"
+	return "/etc/nginx/sites-available/" + c.fileName()
+}
+
+// fileName is the site's file name: the primary domain, with a wildcard's
+// "*" spelled "_star". No domain name contains "_", so a wildcard's file can't
+// be another domain's (*.x and star.x are different sites).
+func (c Config) fileName() string {
+	p := c.primary()
+	if strings.HasPrefix(p, "*.") {
+		p = "_star." + strings.TrimPrefix(p, "*.")
+	}
+	return p + ".conf"
 }
 
 // HTTPConfig renders the HTTP (port 80) virtual host. It serves the ACME http-01
@@ -285,7 +296,7 @@ func RemoveFallback(name string) string {
 // RemoveSite renders the shell that drops a domain's vhost without reloading
 // nginx or touching any certificate.
 func RemoveSite(c Config) string {
-	return fmt.Sprintf("rm -f %q %q\n", "/etc/nginx/sites-enabled/"+c.primary()+".conf", SitePath(c))
+	return fmt.Sprintf("rm -f %q %q\n", "/etc/nginx/sites-enabled/"+c.fileName(), SitePath(c))
 }
 
 // RemoveScript renders the script that tears a domain back down: drop the vhost
@@ -302,7 +313,7 @@ DOMAIN=%q
 SITE=%q
 
 log "removing the HTTPS site for %s"
-rm -f "/etc/nginx/sites-enabled/${DOMAIN}.conf" "$SITE"
+rm -f "/etc/nginx/sites-enabled/$(basename "$SITE")" "$SITE"
 if nginx -t; then
   systemctl reload nginx || systemctl restart nginx
 fi

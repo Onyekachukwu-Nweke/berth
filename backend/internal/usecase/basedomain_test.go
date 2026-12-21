@@ -74,11 +74,18 @@ func (f *fakeIssuer) Issue(ctx context.Context, req CertRequest, _ io.Writer) (I
 	return IssuedCert{CertPEM: "CERT-PEM", KeyPEM: "CERT-PRIVATE-KEY", NotAfter: f.notAfter, AccountKey: account}, nil
 }
 
-// scriptRunner keeps every script run, in order.
-type scriptRunner struct{ scripts []string }
+// scriptRunner keeps every script run, in order. fail, when set, fails the
+// scripts it returns an error for.
+type scriptRunner struct {
+	scripts []string
+	fail    func(script string) error
+}
 
 func (r *scriptRunner) RunAsRoot(_ context.Context, _ SSHTarget, script string, _ io.Writer) error {
 	r.scripts = append(r.scripts, script)
+	if r.fail != nil {
+		return r.fail(script)
+	}
 	return nil
 }
 

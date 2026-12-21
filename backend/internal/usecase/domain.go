@@ -120,6 +120,14 @@ func (in DomainInput) normalize() DomainInput {
 	return in
 }
 
+// email is the shape of a contact address Let's Encrypt accepts. It is kept
+// strict because the address ends up in scripts run as root.
+var emailPattern = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+
+func validEmail(s string) bool {
+	return len(s) <= 254 && emailPattern.MatchString(s)
+}
+
 // validateDomain rejects anything that is not a clean FQDN, a valid port, or a
 // plausible email before it reaches the server's shell.
 func validateDomain(in DomainInput) error {
@@ -140,7 +148,7 @@ func validateDomain(in DomainInput) error {
 			return fmt.Errorf("invalid app port %q", u)
 		}
 	}
-	if in.Email != "" && (!strings.Contains(in.Email, "@") || strings.ContainsAny(in.Email, " \t\n")) {
+	if in.Email != "" && !validEmail(in.Email) {
 		return fmt.Errorf("invalid email %q", in.Email)
 	}
 	return nil

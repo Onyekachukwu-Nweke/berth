@@ -322,6 +322,11 @@ func certbotDelete(c Config) string {
 // certbotCommand builds the `certbot certonly --webroot` invocation: one -d per
 // server name, an email registration (or an explicit opt-out when none is given),
 // non-interactive agreement, and the staging flag when requested.
+// shellQuote makes s one literal bash word, whatever it contains.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func certbotCommand(c Config) string {
 	var b strings.Builder
 	b.WriteString("certbot certonly --webroot -w \"$WEBROOT\"")
@@ -329,7 +334,9 @@ func certbotCommand(c Config) string {
 		fmt.Fprintf(&b, " \\\n  -d %s", name)
 	}
 	if email := strings.TrimSpace(c.Email); email != "" {
-		fmt.Fprintf(&b, " \\\n  --email %q", email)
+		// Single quotes: inside double quotes bash would still run $(...) and
+		// backticks, and this script runs as root.
+		fmt.Fprintf(&b, " \\\n  --email %s", shellQuote(email))
 	} else {
 		b.WriteString(" \\\n  --register-unsafely-without-email")
 	}

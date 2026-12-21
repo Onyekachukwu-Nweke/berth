@@ -70,7 +70,7 @@ func TestScript_FullFlow(t *testing.T) {
 		"certbot certonly --webroot",
 		"-d app.example.com",
 		"-d www.example.com",
-		`--email "ops@example.com"`,
+		`--email 'ops@example.com'`,
 		"systemctl reload nginx",
 	} {
 		if !strings.Contains(s, want) {

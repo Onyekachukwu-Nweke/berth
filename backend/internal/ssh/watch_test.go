@@ -99,7 +99,11 @@ func execServer(t *testing.T) (usecase.SSHTarget, chan chan struct{}) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener address %v is not TCP", ln.Addr())
+	}
+	port := addr.Port
 	return usecase.SSHTarget{Host: "127.0.0.1", Port: port, User: "berth", PrivateKey: string(pem.EncodeToMemory(block)), Fingerprint: gossh.FingerprintSHA256(hostSigner.PublicKey())}, started
 }
 

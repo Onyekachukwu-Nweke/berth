@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Onyekachukwu-Nweke/berth/internal/usecase"
 )
 
 func TestParseUsage(t *testing.T) {
@@ -117,5 +119,86 @@ func TestUsageScript_ReadsRealContainers(t *testing.T) {
 	}
 	if mem == 0 || mem > 64<<20 {
 		t.Errorf("memory = %d", mem)
+	}
+}
+
+func TestScanReadings_SplitsAtEnd(t *testing.T) {
+	out := "now 10.5\nc a|d|web|/w|1|2|0|0\nend\nnow 11.5\nend\ngarbage\nend\nnow 12.5\nc a|d|web|/w|9|2|0|0\n"
+	var got []float64
+	if err := scanReadings(strings.NewReader(out), func(r usecase.UsageReading) { got = append(got, r.Uptime) }); err != nil {
+		t.Fatal(err)
+	}
+	// "garbage" has no uptime and is dropped; the last block never ended.
+	if len(got) != 2 || got[0] != 10.5 || got[1] != 11.5 {
+		t.Errorf("readings = %v", got)
+	}
+}
+
+func TestUsageWatch_QuotesTheDeployment(t *testing.T) {
+	s := usageWatch("x'; touch /tmp/pwned; '")
+	if !strings.Contains(s, `'label=mountabo.deployment=x'\''; touch /tmp/pwned; '\'''`) {
+		t.Errorf("deployment id not quoted:\n%s", s)
+	}
+}
+
+// Runs the real watch loop against this machine's Docker: it reads only the
+// chosen deployment, about once a second.
+func TestUsageWatch_ReadsOneDeploymentEverySecond(t *testing.T) {
+	if testing.Short() {
+		t.Skip("uses docker")
+	}
+	if err := exec.Command("docker", "image", "inspect", "alpine:latest").Run(); err != nil {
+		t.Skip("docker or alpine:latest not available")
+	}
+	stamp := strings.ReplaceAll(time.Now().Format("150405.000"), ".", "")
+	mine, theirs := "berth-watch-a-"+stamp, "berth-watch-b-"+stamp
+	var ids []string
+	for _, dep := range []string{mine, theirs} {
+		out, err := exec.Command("docker", "run", "-d", "--rm", "--label", "mountabo.deployment="+dep, "alpine:latest", "sleep", "60").Output()
+		if err != nil {
+			t.Fatalf("docker run: %v", err)
+		}
+		ids = append(ids, strings.TrimSpace(string(out)))
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", append([]string{"rm", "-f"}, ids...)...).Run() })
+
+	cmd := exec.Command("bash", "-c", usageWatch(mine))
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+
+	var readings []usecase.UsageReading
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = scanReadings(stdout, func(r usecase.UsageReading) {
+			if len(readings) < 3 {
+				readings = append(readings, r)
+				if len(readings) == 3 {
+					_ = cmd.Process.Kill()
+				}
+			}
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("no readings within 15s")
+	}
+	if len(readings) != 3 {
+		t.Fatalf("got %d readings", len(readings))
+	}
+	for _, r := range readings {
+		if len(r.Containers) != 1 || r.Containers[0].DeploymentID != mine {
+			t.Errorf("reading = %+v", r.Containers)
+		}
+	}
+	if gap := readings[2].Uptime - readings[0].Uptime; gap < 1.5 || gap > 4 {
+		t.Errorf("3 readings spanned %.2fs, want about 2", gap)
 	}
 }

@@ -110,10 +110,17 @@ type UsagePruner interface {
 	PruneUsage(ctx context.Context, before map[UsageResolution]time.Time) error
 }
 
-// UsageStore keeps usage points.
+// UsageStore keeps usage points and reads them back.
 type UsageStore interface {
 	UsageRecorder
 	UsagePruner
+	UsageSeriesReader
+}
+
+// ContainerUsageSource reads container counters once, or every second.
+type ContainerUsageSource interface {
+	ContainerUsageReader
+	ContainerUsageWatcher
 }
 
 // usagePruneEvery is how often old buckets are deleted.
@@ -121,12 +128,13 @@ const usagePruneEvery = time.Hour
 
 // UsageService collects container usage from every ready server.
 type UsageService struct {
-	servers ServerStore
-	vault   SecretVault
-	reader  ContainerUsageReader
-	store   UsageStore
-	log     *slog.Logger
-	now     func() time.Time
+	servers     ServerStore
+	deployments DeploymentLookup
+	vault       SecretVault
+	reader      ContainerUsageSource
+	store       UsageStore
+	log         *slog.Logger
+	now         func() time.Time
 
 	mu        sync.Mutex
 	last      map[string]UsageReading // by server id
@@ -134,8 +142,8 @@ type UsageService struct {
 }
 
 // NewUsageService wires the service to its ports.
-func NewUsageService(servers ServerStore, vault SecretVault, reader ContainerUsageReader, store UsageStore, log *slog.Logger) *UsageService {
-	return &UsageService{servers: servers, vault: vault, reader: reader, store: store, log: log, now: time.Now, last: map[string]UsageReading{}}
+func NewUsageService(servers ServerStore, deployments DeploymentLookup, vault SecretVault, reader ContainerUsageSource, store UsageStore, log *slog.Logger) *UsageService {
+	return &UsageService{servers: servers, deployments: deployments, vault: vault, reader: reader, store: store, log: log, now: time.Now, last: map[string]UsageReading{}}
 }
 
 // Run collects every interval until ctx ends.
@@ -226,14 +234,22 @@ func (s *UsageService) collect(ctx context.Context, interval time.Duration) {
 
 // read connects to a server and reads its container counters.
 func (s *UsageService) read(ctx context.Context, server Server, timeout time.Duration) (UsageReading, error) {
-	key, err := s.vault.LoadSecret(privateKeyKey(server.ID))
+	target, err := s.target(server)
 	if err != nil {
-		return UsageReading{}, fmt.Errorf("load server key: %w", err)
+		return UsageReading{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	target := SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}
 	return s.reader.ContainerUsage(ctx, target)
+}
+
+// target is how berth connects to a server.
+func (s *UsageService) target(server Server) (SSHTarget, error) {
+	key, err := s.vault.LoadSecret(privateKeyKey(server.ID))
+	if err != nil {
+		return SSHTarget{}, fmt.Errorf("load server key: %w", err)
+	}
+	return SSHTarget{Host: server.IP, Port: server.SSHPort, User: BootstrapUser, PrivateKey: key, Fingerprint: server.Fingerprint}, nil
 }
 
 // prune deletes buckets past their retention, at most once per usagePruneEvery.

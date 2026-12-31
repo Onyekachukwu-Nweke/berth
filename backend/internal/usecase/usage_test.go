@@ -100,6 +100,19 @@ type fakeUsageReader struct {
 	readings map[string][]UsageReading // by host, consumed in order
 	fail     map[string]bool
 	targets  []SSHTarget
+	watched  string
+}
+
+func (f *fakeUsageReader) WatchUsage(_ context.Context, t SSHTarget, id string, each func(UsageReading)) error {
+	f.mu.Lock()
+	f.targets = append(f.targets, t)
+	f.watched = id
+	rs := f.readings[t.Host]
+	f.mu.Unlock()
+	for _, r := range rs {
+		each(r)
+	}
+	return nil
 }
 
 func (f *fakeUsageReader) ContainerUsage(_ context.Context, t SSHTarget) (UsageReading, error) {
@@ -118,8 +131,19 @@ func (f *fakeUsageReader) ContainerUsage(_ context.Context, t SSHTarget) (UsageR
 }
 
 type fakeUsageStore struct {
-	points []UsagePoint
-	pruned []map[UsageResolution]time.Time
+	points  []UsagePoint
+	pruned  []map[UsageResolution]time.Time
+	buckets []UsageBucket
+	asked   struct {
+		deploymentID string
+		res          UsageResolution
+		from         time.Time
+	}
+}
+
+func (f *fakeUsageStore) UsageSeries(_ context.Context, id string, res UsageResolution, from time.Time) ([]UsageBucket, error) {
+	f.asked.deploymentID, f.asked.res, f.asked.from = id, res, from
+	return f.buckets, nil
 }
 
 func (f *fakeUsageStore) RecordUsage(_ context.Context, p []UsagePoint) error {
@@ -148,7 +172,7 @@ func TestUsageService_CollectsReadyServersAndPrunes(t *testing.T) {
 		fail:     map[string]bool{"10.0.0.2": true},
 	}
 	store := &fakeUsageStore{}
-	svc := NewUsageService(servers, vault, reader, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc := NewUsageService(servers, listDeployments(nil), vault, reader, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
 
@@ -194,7 +218,7 @@ func TestUsageService_ForgetsRemovedServers(t *testing.T) {
 	servers, vault := newMemServerStore(), newFakeVault()
 	_ = servers.Save(Server{ID: "s1", IP: "10.0.0.1", Status: StatusReady})
 	reader := &fakeUsageReader{readings: map[string][]UsageReading{"10.0.0.1": {reading(100, 0)}}}
-	svc := NewUsageService(servers, vault, reader, &fakeUsageStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc := NewUsageService(servers, listDeployments(nil), vault, reader, &fakeUsageStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	svc.collect(context.Background(), 15*time.Second)
 	if _, ok := svc.last["s1"]; !ok {
@@ -204,5 +228,90 @@ func TestUsageService_ForgetsRemovedServers(t *testing.T) {
 	svc.collect(context.Background(), 15*time.Second)
 	if _, ok := svc.last["s1"]; ok {
 		t.Error("baseline of a removed server was kept")
+	}
+}
+
+func TestUsageService_ReportReadsTheRightLevel(t *testing.T) {
+	deps := listDeployments{{Owner: "acme", Repo: "shop", Environment: "production", DeploymentID: "acme-shop-production", ServerID: "s1"}}
+	at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	store := &fakeUsageStore{buckets: []UsageBucket{
+		{Service: "web", Bucket: at.Add(time.Minute), Seconds: 60, CPUSeconds: 30, CPUPeak: 0.9, MemByteSeconds: 60 * 100, MemPeak: 150, MemLimit: 512},
+		{Service: "db", Bucket: at, Seconds: 60, CPUSeconds: 6, MemByteSeconds: 60 * 300, MemPeak: 300},
+		{Service: "web", Bucket: at, Seconds: 30, CPUSeconds: 15, MemByteSeconds: 30 * 80, MemPeak: 90},
+		{Service: "web", Bucket: at.Add(2 * time.Minute)}, // covers no time: dropped
+	}}
+	svc := NewUsageService(newMemServerStore(), deps, newFakeVault(), &fakeUsageReader{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := time.Date(2026, 12, 31, 12, 34, 56, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+
+	rep, err := svc.Usage(context.Background(), "acme", "shop", "production", "24h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.asked.deploymentID != "acme-shop-production" || store.asked.res != UsageMinute || !store.asked.from.Equal(time.Date(2026, 12, 30, 12, 34, 0, 0, time.UTC)) {
+		t.Errorf("asked = %+v", store.asked)
+	}
+	if rep.Step != 60 || rep.Range != "24h" || !rep.To.Equal(now) {
+		t.Errorf("report = %+v", rep)
+	}
+	if len(rep.Services) != 2 || rep.Services[0].Service != "db" || rep.Services[1].Service != "web" {
+		t.Fatalf("services = %+v", rep.Services)
+	}
+	web := rep.Services[1].Samples
+	if len(web) != 2 || !web[0].At.Equal(at) || !near(web[0].CPU, 0.5) || !near(web[0].Mem, 80) {
+		t.Errorf("web samples = %+v", web)
+	}
+	if !near(web[1].CPU, 0.5) || web[1].CPUPeak != 0.9 || !near(web[1].Mem, 100) || web[1].MemPeak != 150 || web[1].MemLimit != 512 {
+		t.Errorf("web[1] = %+v", web[1])
+	}
+
+	for rng, want := range map[string]UsageResolution{"1h": UsageRaw, "7d": UsageHour, "30d": UsageHour} {
+		if _, err := svc.Usage(context.Background(), "acme", "shop", "production", rng); err != nil || store.asked.res != want {
+			t.Errorf("%s read %s (err %v), want %s", rng, store.asked.res, err, want)
+		}
+	}
+	if _, err := svc.Usage(context.Background(), "acme", "shop", "production", "1y"); !errors.Is(err, ErrUnknownUsageRange) {
+		t.Errorf("1y: err = %v", err)
+	}
+	if _, err := svc.Usage(context.Background(), "acme", "shop", "staging", "1h"); !errors.Is(err, ErrDeploymentNotFound) {
+		t.Errorf("unknown deployment: err = %v", err)
+	}
+}
+
+func TestUsageService_LiveSendsWhatEachServiceUses(t *testing.T) {
+	servers, vault := newMemServerStore(), newFakeVault()
+	_ = servers.Save(Server{ID: "s1", IP: "10.0.0.1", Status: StatusReady})
+	_ = servers.Save(Server{ID: "s2", IP: "10.0.0.2", Status: StatusProbed})
+	_ = vault.SaveSecret(privateKeyKey("s1"), "key-1")
+	deps := listDeployments{
+		{Owner: "acme", Repo: "shop", Environment: "production", DeploymentID: "acme-shop-production", ServerID: "s1"},
+		{Owner: "acme", Repo: "shop", Environment: "staging", DeploymentID: "acme-shop-staging", ServerID: "s2"},
+	}
+	reader := &fakeUsageReader{readings: map[string][]UsageReading{"10.0.0.1": {
+		{Uptime: 100, Containers: []ContainerReading{{ID: "c", DeploymentID: "acme-shop-production", Service: "web", CPUMicros: 0}}},
+		{Uptime: 101, Containers: []ContainerReading{{ID: "c", DeploymentID: "acme-shop-production", Service: "web", CPUMicros: 250_000, MemBytes: 64 << 20, MemLimit: 128 << 20}}},
+		{Uptime: 102}, // the app stopped
+	}}}
+	svc := NewUsageService(servers, deps, vault, reader, &fakeUsageStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var got []LiveUsage
+	if err := svc.Live(context.Background(), "acme", "shop", "production", func(l LiveUsage) { got = append(got, l) }); err != nil {
+		t.Fatal(err)
+	}
+	if reader.watched != "acme-shop-production" || reader.targets[0].PrivateKey != "key-1" {
+		t.Errorf("watched %q with %+v", reader.watched, reader.targets)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d live readings, want 2 (first only sets the baseline): %+v", len(got), got)
+	}
+	if s := got[0].Services; len(s) != 1 || s[0].Service != "web" || !near(s[0].CPU, 0.25) || s[0].Mem != 64<<20 || s[0].MemLimit != 128<<20 {
+		t.Errorf("first = %+v", got[0])
+	}
+	if len(got[1].Services) != 0 {
+		t.Errorf("stopped app still reported: %+v", got[1])
+	}
+
+	if err := svc.Live(context.Background(), "acme", "shop", "staging", func(LiveUsage) {}); err == nil {
+		t.Error("watched a server that isn't set up")
 	}
 }

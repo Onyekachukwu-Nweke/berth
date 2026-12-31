@@ -103,3 +103,34 @@ func TestUsageSQL_PruneKeepsWhatIsNotNamed(t *testing.T) {
 		t.Errorf("day rows after prune = %d, want 2 (days are kept)", len(rows))
 	}
 }
+
+func TestUsageSQL_SeriesReadsOneDeploymentFromAPoint(t *testing.T) {
+	s := NewUsageSQL(testDB(t))
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	var points []usecase.UsagePoint
+	for i := range 3 {
+		at := t0.Add(time.Duration(i) * time.Minute)
+		points = append(points,
+			usecase.UsagePoint{DeploymentID: "shop-prod", Service: "web", At: at, Seconds: 15, CPUSeconds: float64(i + 1), MemBytes: 100},
+			usecase.UsagePoint{DeploymentID: "shop-prod", Service: "db", At: at, Seconds: 15, CPUSeconds: 1, MemBytes: 200},
+			usecase.UsagePoint{DeploymentID: "other-prod", Service: "web", At: at, Seconds: 15, CPUSeconds: 9},
+		)
+	}
+	if err := s.RecordUsage(ctx, points); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.UsageSeries(ctx, "shop-prod", usecase.UsageMinute, t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %d buckets, want 4: %+v", len(got), got)
+	}
+	if got[0].Service != "db" || got[1].Service != "web" || !got[1].Bucket.Equal(t0.Add(time.Minute)) || got[1].CPUSeconds != 2 || got[1].MemByteSeconds != 1500 {
+		t.Errorf("buckets = %+v", got)
+	}
+	if got[3].Bucket.Location() != time.UTC {
+		t.Error("bucket not in UTC")
+	}
+}

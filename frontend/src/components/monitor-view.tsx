@@ -44,6 +44,7 @@ import { classifyJobLogLine, fetchJobLogs } from "@/lib/job-logs";
 import { type DomainPreview, deploymentPath, dnsConflicts, domainAddSummary, fetchDomainPreview, formatDomainPreview, previewKey } from "@/lib/domain-preview";
 import { DnsPlan } from "@/components/domain-dns";
 import { type DashboardTool, installedDashboards } from "@/lib/dashboards";
+import { UsagePanel } from "@/components/usage-panel";
 import { type AppHealth, clearDeployLock, deleteDeployment, fetchAppHealth } from "@/lib/app-health";
 import { getRepoBranches } from "@/lib/branches";
 import {
@@ -890,7 +891,7 @@ function ExpandedCard({
   const envPort = d.port > 0 ? String(d.port) : undefined;
   const envDomains = (server?.domains ?? []).filter((dm) => domainBelongsTo(dm, d));
 
-  type TabKey = "overview" | "deploys" | "logs" | "secrets" | "domains" | "monitoring" | "settings";
+  type TabKey = "overview" | "deploys" | "logs" | "usage" | "secrets" | "domains" | "monitoring" | "settings";
 
   // Per-environment secret names, fetched lazily when the secrets tab opens.
   // GitHub Actions secret values are write-only, so only names + updated times
@@ -906,6 +907,7 @@ function ExpandedCard({
     { key: "overview", label: "Overview" },
     { key: "deploys", label: `Deploys${d.deploys ? ` (${d.deploys})` : ""}` },
     { key: "logs", label: "Logs" },
+    ...(server && d.environment ? [{ key: "usage" as const, label: "Usage" }] : []),
     ...(server && d.environment
       ? [{ key: "secrets" as const, label: `Secrets${secrets ? ` (${secrets.secrets.length})` : ""}` }]
       : []),
@@ -1076,6 +1078,11 @@ function ExpandedCard({
 
         {/* per-environment GitHub Actions secrets: names + updated times (values
             are write-only), managed classification, .env.example gaps, compare. */}
+        {/* CPU and memory per service: live, or over 1 hour to 30 days */}
+        {tab === "usage" && server && d.environment && (
+          <UsagePanel owner={owner} repo={repo} environment={d.environment} />
+        )}
+
         {tab === "secrets" && server && d.environment && (
           <SecretsPanel
             owner={owner}

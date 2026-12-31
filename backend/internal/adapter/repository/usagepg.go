@@ -79,3 +79,26 @@ func (s *UsageSQL) PruneUsage(ctx context.Context, before map[usecase.UsageResol
 	}
 	return nil
 }
+
+// UsageSeries reads one deployment's buckets at one level from from onwards,
+// oldest first.
+func (s *UsageSQL) UsageSeries(ctx context.Context, deploymentID string, res usecase.UsageResolution, from time.Time) ([]usecase.UsageBucket, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT service, bucket, seconds, cpu_seconds, cpu_peak, mem_byte_seconds, mem_peak, mem_limit
+		FROM container_usage
+		WHERE resolution = $1 AND deployment_id = $2 AND bucket >= $3
+		ORDER BY bucket, service`, string(res), deploymentID, from)
+	if err != nil {
+		return nil, fmt.Errorf("query usage: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []usecase.UsageBucket{}
+	for rows.Next() {
+		var b usecase.UsageBucket
+		if err := rows.Scan(&b.Service, &b.Bucket, &b.Seconds, &b.CPUSeconds, &b.CPUPeak, &b.MemByteSeconds, &b.MemPeak, &b.MemLimit); err != nil {
+			return nil, fmt.Errorf("scan usage: %w", err)
+		}
+		b.Bucket = b.Bucket.UTC()
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}

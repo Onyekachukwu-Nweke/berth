@@ -107,6 +107,7 @@ func run() error {
 	serverSvc := usecase.NewServerService(serverStore, sshClient, sshClient, sshClient, sshClient, sshClient, sshClient, keyStore)
 	serverPortSvc := usecase.NewServerPortService(serverStore, keyStore, sshClient, deploymentStore)
 	serverMetricsSvc := usecase.NewServerMetricsService(serverStore, keyStore, sshClient)
+	usageSvc := usecase.NewUsageService(serverStore, keyStore, sshClient, repository.NewUsageSQL(db), logger)
 	serverLogsSvc := usecase.NewServerLogsService(serverStore, keyStore, deploymentStore, sshClient)
 	// Uptime Kuma has no public HTTP setup endpoint, so berth generates a
 	// fresh admin credential pair, seeds it into UK's SQLite from inside the
@@ -202,6 +203,9 @@ func run() error {
 	// Renew base domain certificates before they expire, and catch up
 	// deployment addresses a deploy or delete couldn't write at the time.
 	go baseDomainSvc.Run(ctx, 5*time.Minute)
+
+	// Read every server's per-container CPU and memory use.
+	go usageSvc.Run(ctx, 15*time.Second)
 
 	errCh := make(chan error, 1)
 	go func() {

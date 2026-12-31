@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DailyUsageView } from "@/components/usage-daily";
 import {
   type LiveUsage,
   type UsageRange,
@@ -15,7 +16,7 @@ import {
 // UsagePanel charts what a deployment's services use: CPU (busy cores) and
 // memory, live (a reading about every second) or over 1 hour to 30 days.
 
-type View = "live" | UsageRange;
+type View = "live" | UsageRange | "daily";
 
 type Point = { t: number; v: number };
 type Series = { name: string; color: string; points: Point[] };
@@ -30,7 +31,7 @@ export function UsagePanel({ owner, repo, environment }: { owner: string; repo: 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="time range">
-        {[{ key: "live" as const, label: "Live" }, ...USAGE_RANGES].map((r) => (
+        {[{ key: "live" as const, label: "Live" }, ...USAGE_RANGES, { key: "daily" as const, label: "Daily totals" }].map((r) => (
           <button
             key={r.key}
             onClick={() => setView(r.key)}
@@ -49,6 +50,8 @@ export function UsagePanel({ owner, repo, environment }: { owner: string; repo: 
 
       {view === "live" ? (
         <LiveUsageView key={`${owner}/${repo}/${environment}`} owner={owner} repo={repo} environment={environment} colors={colors} />
+      ) : view === "daily" ? (
+        <DailyUsageView owner={owner} repo={repo} environment={environment} />
       ) : (
         <HistoryView owner={owner} repo={repo} environment={environment} range={view} colors={colors} />
       )}

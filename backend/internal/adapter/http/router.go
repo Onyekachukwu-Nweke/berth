@@ -90,6 +90,8 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/logs", g.Repo(read, sv.DeploymentLogs))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/usage", g.Repo(read, us.History))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/usage/live", g.Repo(read, us.Live))
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/usage/daily", g.Repo(read, us.Daily))
+	mux.HandleFunc("GET /api/usage", g.User(us.Summary))
 	// A deployment's own domains: the port must be one its containers publish,
 	// and a host already on the server must be its own, so pushing to one repo
 	// never reaches another app on a shared server.

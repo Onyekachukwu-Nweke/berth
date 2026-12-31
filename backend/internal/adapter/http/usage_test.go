@@ -56,14 +56,33 @@ func (usageStore) RecordUsage(context.Context, []usecase.UsagePoint) error { ret
 func (usageStore) PruneUsage(context.Context, map[usecase.UsageResolution]time.Time) error {
 	return nil
 }
+func (usageStore) UsageDays(_ context.Context, id string, _, _ time.Time) ([]usecase.DayUsage, error) {
+	all := []usecase.DayUsage{
+		{DeploymentID: "acme-shop-production", Day: time.Now().UTC().Truncate(24 * time.Hour), CPUSeconds: 7200, MemByteSeconds: 3600 << 30, Seconds: 86400},
+		{DeploymentID: "=gone", Day: time.Now().UTC().Truncate(24 * time.Hour), CPUSeconds: 3600},
+	}
+	out := []usecase.DayUsage{}
+	for _, d := range all {
+		if id == "" || d.DeploymentID == id {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
 func (usageStore) UsageSeries(context.Context, string, usecase.UsageResolution, time.Time) ([]usecase.UsageBucket, error) {
 	return []usecase.UsageBucket{{Service: "web", Bucket: time.Now().UTC(), Seconds: 15, CPUSeconds: 3, MemByteSeconds: 15 << 20}}, nil
 }
 
 func usageMux() *nethttp.ServeMux {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := NewUsageHandler(usecase.NewUsageService(usageServers{}, usageDeployments{}, usageVault{}, usageSource{}, usageStore{}, log), log)
+	access := usecase.NewAccessService(nil, nil, nil, nil, nil)
+	h := NewUsageHandler(usecase.NewUsageService(usageServers{}, usageDeployments{}, usageVault{}, usageSource{}, usageStore{}, log), access, log)
 	mux := nethttp.NewServeMux()
+	mux.HandleFunc("GET /d/{owner}/{repo}/{environment}/usage/daily", h.Daily)
+	mux.HandleFunc("GET /usage", func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		h.Summary(w, r.WithContext(usecase.WithUser(r.Context(), usecase.User{Login: "boss", IsAdmin: true})))
+	})
 	mux.HandleFunc("GET /d/{owner}/{repo}/{environment}/usage", h.History)
 	mux.HandleFunc("GET /d/{owner}/{repo}/{environment}/usage/live", h.Live)
 	return mux
@@ -117,5 +136,52 @@ func TestUsageHandler_LiveStreamsEvents(t *testing.T) {
 	}
 	if events[2] != "event: end\ndata: paused" {
 		t.Errorf("last event = %q", events[2])
+	}
+}
+
+func TestUsageHandler_DailyAndSummary(t *testing.T) {
+	mux := usageMux()
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec
+	}
+
+	rec := get("/d/acme/shop/production/usage/daily")
+	var daily usecase.DailyUsage
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &daily) != nil {
+		t.Fatalf("daily: %d %s", rec.Code, rec.Body)
+	}
+	if len(daily.Days) != 30 || daily.MonthTotal.CPUHours != 2 || daily.MonthTotal.GBHours != 1 {
+		t.Errorf("daily = %d days, month %+v", len(daily.Days), daily.MonthTotal)
+	}
+
+	rec = get("/usage")
+	var sum usecase.UsageSummary
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &sum) != nil {
+		t.Fatalf("summary: %d %s", rec.Code, rec.Body)
+	}
+	if len(sum.Deployments) != 2 || sum.Total.CPUHours != 3 {
+		t.Errorf("summary = %+v", sum)
+	}
+
+	if rec := get("/usage?month=december"); rec.Code != 400 {
+		t.Errorf("bad month: status %d", rec.Code)
+	}
+
+	rec = get("/usage?month=2026-12&format=csv")
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/csv") {
+		t.Fatalf("csv content type %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename="berth-usage-2026-12.csv"` {
+		t.Errorf("disposition %q", cd)
+	}
+	lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+	if len(lines) != 3 || lines[0] != "month,owner,repo,environment,deployment_id,removed,cpu_hours,gb_hours,measured_hours" {
+		t.Fatalf("csv:\n%s", rec.Body)
+	}
+	// A removed deployment whose id looks like a formula is defused.
+	if !strings.Contains(rec.Body.String(), ",'=gone,true,1.0000,") {
+		t.Errorf("formula cell not defused:\n%s", rec.Body)
 	}
 }

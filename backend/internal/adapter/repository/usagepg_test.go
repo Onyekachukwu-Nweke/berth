@@ -134,3 +134,43 @@ func TestUsageSQL_SeriesReadsOneDeploymentFromAPoint(t *testing.T) {
 		t.Error("bucket not in UTC")
 	}
 }
+
+func TestUsageSQL_DaysAddUpServicesPerDeployment(t *testing.T) {
+	s := NewUsageSQL(testDB(t))
+	ctx := context.Background()
+	d1 := time.Date(2026, 12, 1, 23, 59, 0, 0, time.UTC)
+	d2 := time.Date(2026, 12, 2, 0, 1, 0, 0, time.UTC)
+	p := func(dep, svc string, at time.Time, cpu float64, mem uint64) usecase.UsagePoint {
+		return usecase.UsagePoint{DeploymentID: dep, Service: svc, At: at, Seconds: 15, CPUSeconds: cpu, MemBytes: mem}
+	}
+	if err := s.RecordUsage(ctx, []usecase.UsagePoint{
+		p("shop-prod", "web", d1, 3, 100),
+		p("shop-prod", "db", d1, 1, 200),
+		p("shop-prod", "web", d1.Add(15*time.Second), 3, 100),
+		p("shop-prod", "web", d2, 6, 100),
+		p("blog-prod", "app", d1, 9, 50),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	from, to := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+
+	all, err := s.UsageDays(ctx, "", from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("days = %+v", all)
+	}
+	// Dec 1: blog-prod then shop-prod; Dec 2: shop-prod.
+	shop := all[1]
+	if shop.DeploymentID != "shop-prod" || !shop.Day.Equal(from) || shop.CPUSeconds != 7 || shop.MemByteSeconds != 15*400 || shop.Seconds != 30 {
+		t.Errorf("shop Dec 1 = %+v", shop)
+	}
+	one, err := s.UsageDays(ctx, "shop-prod", from.AddDate(0, 0, 1), to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one) != 1 || one[0].CPUSeconds != 6 || one[0].Day.Location() != time.UTC {
+		t.Errorf("shop Dec 2 = %+v", one)
+	}
+}

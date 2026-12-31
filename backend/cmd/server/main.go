@@ -160,7 +160,7 @@ func run() error {
 	// the metrics/logs services use), so the card shows real up/down status.
 	appHealthSvc := usecase.NewAppHealthService(deploymentStore, serverStore, keyStore, sshClient)
 	monitorHandler := httpadapter.NewMonitorHandler(monitorSvc, appHealthSvc, accessSvc, logger)
-	usageHandler := httpadapter.NewUsageHandler(usageSvc, logger)
+	usageHandler := httpadapter.NewUsageHandler(usageSvc, accessSvc, logger)
 	releaseHandler := httpadapter.NewReleaseHandler(rollbackSvc, logger)
 
 	// Compose the terminal page: run a single operator command on a set-up server

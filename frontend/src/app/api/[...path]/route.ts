@@ -39,6 +39,9 @@ async function forward(request: Request, ctx: { params: Promise<{ path: string[]
   const out = new Headers();
   const ct = upstream.headers.get("content-type");
   if (ct) out.set("content-type", ct);
+  // Lets a download (e.g. the usage CSV) keep its file name.
+  const cd = upstream.headers.get("content-disposition");
+  if (cd) out.set("content-disposition", cd);
   out.set("cache-control", "no-store");
   return new Response(upstream.body, { status: upstream.status, headers: out });
 }

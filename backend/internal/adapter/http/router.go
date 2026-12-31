@@ -18,7 +18,7 @@ import (
 //	g.Server        the server targets or runs one of the person's repos
 //	g.Deploy        write access + client isolation + the environment's rule
 //	g.Admin         admins (BERTH_ADMINS)
-func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh *GitHubHandler, sv *ServersHandler, dep *DeployHandler, mon *MonitorHandler, sec *SecretsHandler, rel *ReleaseHandler, term *TerminalHandler, dn *DNSHandler) *nethttp.ServeMux {
+func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh *GitHubHandler, sv *ServersHandler, dep *DeployHandler, mon *MonitorHandler, sec *SecretsHandler, rel *ReleaseHandler, term *TerminalHandler, dn *DNSHandler, us *UsageHandler) *nethttp.ServeMux {
 	read, write := usecase.PermRead, usecase.PermWrite
 	mux := nethttp.NewServeMux()
 
@@ -88,6 +88,10 @@ func NewRouter(g *Guard, au *AuthHandler, su *SetupHandler, ad *AdminHandler, gh
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/health", g.Repo(read, mon.Health))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/release", g.Repo(read, rel.State))
 	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/logs", g.Repo(read, sv.DeploymentLogs))
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/usage", g.Repo(read, us.History))
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/usage/live", g.Repo(read, us.Live))
+	mux.HandleFunc("GET /api/deployments/{owner}/{repo}/{environment}/usage/daily", g.Repo(read, us.Daily))
+	mux.HandleFunc("GET /api/usage", g.User(us.Summary))
 	// A deployment's own domains: the port must be one its containers publish,
 	// and a host already on the server must be its own, so pushing to one repo
 	// never reaches another app on a shared server.

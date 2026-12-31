@@ -134,11 +134,21 @@ type fakeUsageStore struct {
 	points  []UsagePoint
 	pruned  []map[UsageResolution]time.Time
 	buckets []UsageBucket
-	asked   struct {
+	days    []DayUsage
+	daysAsk struct {
+		deploymentID string
+		from, to     time.Time
+	}
+	asked struct {
 		deploymentID string
 		res          UsageResolution
 		from         time.Time
 	}
+}
+
+func (f *fakeUsageStore) UsageDays(_ context.Context, id string, from, to time.Time) ([]DayUsage, error) {
+	f.daysAsk.deploymentID, f.daysAsk.from, f.daysAsk.to = id, from, to
+	return f.days, nil
 }
 
 func (f *fakeUsageStore) UsageSeries(_ context.Context, id string, res UsageResolution, from time.Time) ([]UsageBucket, error) {
@@ -313,5 +323,107 @@ func TestUsageService_LiveSendsWhatEachServiceUses(t *testing.T) {
 
 	if err := svc.Live(context.Background(), "acme", "shop", "staging", func(LiveUsage) {}); err == nil {
 		t.Error("watched a server that isn't set up")
+	}
+}
+
+func TestUsageService_DailyFillsEveryDayAndTotalsTheMonth(t *testing.T) {
+	deps := listDeployments{{Owner: "acme", Repo: "shop", Environment: "production", DeploymentID: "acme-shop-production"}}
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	store := &fakeUsageStore{days: []DayUsage{
+		{DeploymentID: "acme-shop-production", Day: day(2026, 11, 30), CPUSeconds: 3600, MemByteSeconds: 3600 << 30, Seconds: 86400}, // last month
+		{DeploymentID: "acme-shop-production", Day: day(2026, 12, 1), CPUSeconds: 1800, MemByteSeconds: 7200 << 30, Seconds: 43200},
+		{DeploymentID: "acme-shop-production", Day: day(2026, 12, 3), CPUSeconds: 5400, Seconds: 3600},
+	}}
+	svc := NewUsageService(newMemServerStore(), deps, newFakeVault(), &fakeUsageReader{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.now = func() time.Time { return time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC) }
+
+	got, err := svc.DailyUsage(context.Background(), "acme", "shop", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.daysAsk.deploymentID != "acme-shop-production" || !store.daysAsk.from.Equal(day(2026, 11, 4)) || !store.daysAsk.to.Equal(day(2026, 12, 4)) {
+		t.Errorf("asked = %+v", store.daysAsk)
+	}
+	if len(got.Days) != 30 || got.Days[0].Day != "2026-11-04" || got.Days[29].Day != "2026-12-03" {
+		t.Fatalf("days = %d, %s … %s", len(got.Days), got.Days[0].Day, got.Days[len(got.Days)-1].Day)
+	}
+	if d := got.Days[27]; d.Day != "2026-12-01" || !near(d.CPUHours, 0.5) || !near(d.GBHours, 2) || !near(d.MeasuredHours, 12) {
+		t.Errorf("Dec 1 = %+v", d)
+	}
+	if d := got.Days[28]; d.CPUHours != 0 || d.MeasuredHours != 0 {
+		t.Errorf("Dec 2 should be empty: %+v", d)
+	}
+	if got.Month != "2026-12" || !near(got.MonthTotal.CPUHours, 2) || !near(got.MonthTotal.GBHours, 2) || !near(got.MonthTotal.MeasuredHours, 13) {
+		t.Errorf("month = %s %+v", got.Month, got.MonthTotal)
+	}
+}
+
+func TestUsageService_DailyReadsTheWholeMonthOnItsLastDay(t *testing.T) {
+	deps := listDeployments{{Owner: "acme", Repo: "shop", Environment: "production", DeploymentID: "d"}}
+	store := &fakeUsageStore{}
+	svc := NewUsageService(newMemServerStore(), deps, newFakeVault(), &fakeUsageReader{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.now = func() time.Time { return time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC) }
+	if _, err := svc.DailyUsage(context.Background(), "acme", "shop", "production"); err != nil {
+		t.Fatal(err)
+	}
+	// 30 days back is Dec 2; the month total still needs Dec 1.
+	if !store.daysAsk.from.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("from = %v", store.daysAsk.from)
+	}
+}
+
+func TestUsageService_SummaryShowsOnlyWhatThePersonMaySee(t *testing.T) {
+	deps := listDeployments{
+		{Owner: "acme", Repo: "shop", Environment: "production", DeploymentID: "acme-shop-production"},
+		{Owner: "acme", Repo: "secret", Environment: "production", DeploymentID: "acme-secret-production"},
+	}
+	day := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	store := &fakeUsageStore{days: []DayUsage{
+		{DeploymentID: "acme-shop-production", Day: day, CPUSeconds: 3600, MemByteSeconds: 1 << 30 * 3600, Seconds: 3600},
+		{DeploymentID: "acme-shop-production", Day: day.AddDate(0, 0, 1), CPUSeconds: 3600, Seconds: 3600},
+		{DeploymentID: "acme-secret-production", Day: day, CPUSeconds: 36000},
+		{DeploymentID: "old-app-production", Day: day, CPUSeconds: 1800},
+	}}
+	svc := NewUsageService(newMemServerStore(), deps, newFakeVault(), &fakeUsageReader{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.now = func() time.Time { return time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC) }
+
+	all := func(string, string) bool { return true }
+	sum, err := svc.Summary(context.Background(), "2026-11", all, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.daysAsk.from.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)) || !store.daysAsk.to.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || store.daysAsk.deploymentID != "" {
+		t.Errorf("asked = %+v", store.daysAsk)
+	}
+	if !sum.To.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("a past month should end at its end: %v", sum.To)
+	}
+	if len(sum.Deployments) != 3 || sum.Deployments[0].Repo != "secret" || sum.Deployments[1].Repo != "shop" || !sum.Deployments[2].Removed {
+		t.Fatalf("admin sees %+v", sum.Deployments)
+	}
+	if shop := sum.Deployments[1]; !near(shop.CPUHours, 2) || !near(shop.GBHours, 1) || !near(shop.MeasuredHours, 2) {
+		t.Errorf("shop = %+v", shop)
+	}
+	if !near(sum.Total.CPUHours, 12.5) {
+		t.Errorf("total = %+v", sum.Total)
+	}
+
+	onlyShop := func(_, repo string) bool { return repo == "shop" }
+	sum, err = svc.Summary(context.Background(), "2026-11", onlyShop, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Deployments) != 1 || sum.Deployments[0].Repo != "shop" || !near(sum.Total.CPUHours, 2) {
+		t.Errorf("developer sees %+v (total %+v)", sum.Deployments, sum.Total)
+	}
+
+	sum, _ = svc.Summary(context.Background(), "", all, true)
+	if sum.Month != "2026-12" || !sum.To.Equal(svc.now()) {
+		t.Errorf("current month = %s to %v", sum.Month, sum.To)
+	}
+	for _, bad := range []string{"2026-13", "december", "2026-1"} {
+		if _, err := svc.Summary(context.Background(), bad, all, true); !errors.Is(err, ErrBadMonth) {
+			t.Errorf("%q: err = %v", bad, err)
+		}
 	}
 }

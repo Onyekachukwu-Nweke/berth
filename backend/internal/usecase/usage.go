@@ -115,6 +115,7 @@ type UsageStore interface {
 	UsageRecorder
 	UsagePruner
 	UsageSeriesReader
+	UsageDaysReader
 }
 
 // ContainerUsageSource reads container counters once, or every second.

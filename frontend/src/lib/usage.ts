@@ -80,3 +80,88 @@ export function fmtBytes(v: number): string {
   if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
   return `${(mb / 1024).toFixed(2)} GB`;
 }
+
+// UsageTotal is usage added up over a span. cpuHours: one core busy for an
+// hour is 1. gbHours: 1 GB (1024 MB) in use for an hour is 1. measuredHours:
+// how long berth was reading the app's containers in that span.
+export type UsageTotal = { cpuHours: number; gbHours: number; measuredHours: number };
+
+export type DayTotal = UsageTotal & { day: string }; // day is YYYY-MM-DD (UTC)
+
+export type DailyUsage = { days: DayTotal[]; month: string; monthTotal: UsageTotal };
+
+export type DeploymentUsageTotal = UsageTotal & {
+  owner: string;
+  repo: string;
+  environment: string;
+  deploymentId: string;
+  // Usage of a deployment berth no longer tracks (admins only).
+  removed: boolean;
+};
+
+export type UsageSummary = {
+  month: string; // YYYY-MM
+  from: string;
+  to: string;
+  deployments: DeploymentUsageTotal[];
+  total: UsageTotal;
+};
+
+export async function fetchDailyUsage(
+  owner: string,
+  repo: string,
+  environment: string,
+  signal?: AbortSignal,
+): Promise<DailyUsage | null> {
+  try {
+    const resp = await fetch(`${usagePath(owner, repo, environment)}/daily`, { cache: "no-store", signal });
+    if (!resp.ok) return null;
+    return (await resp.json()) as DailyUsage;
+  } catch {
+    return null;
+  }
+}
+
+export function usageSummaryPath(month: string, csv = false): string {
+  const q = new URLSearchParams({ month });
+  if (csv) q.set("format", "csv");
+  return `/api/usage?${q}`;
+}
+
+export async function fetchUsageSummary(month: string, signal?: AbortSignal): Promise<UsageSummary | null> {
+  try {
+    const resp = await fetch(usageSummaryPath(month), { cache: "no-store", signal });
+    if (!resp.ok) return null;
+    return (await resp.json()) as UsageSummary;
+  } catch {
+    return null;
+  }
+}
+
+// fmtHours shows a number of hours with enough precision to read small ones,
+// e.g. "0.042", "3.18", "412".
+export function fmtHours(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return "0";
+  if (v < 0.001) return "<0.001";
+  if (v < 1) return v.toFixed(3);
+  if (v < 100) return v.toFixed(2);
+  return Math.round(v).toLocaleString();
+}
+
+// monthLabel turns "2026-12" into "December 2026". The locale is fixed, so the
+// server and the browser render the same text.
+export function monthLabel(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+// dayLabel turns "2026-12-03" into "3 Dec".
+export function dayLabel(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-GB", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+// fmtTick shows an axis value without padding zeros, e.g. "5", "2.5", "0.02".
+export function fmtTick(v: number): string {
+  return String(Number(v.toPrecision(3)));
+}

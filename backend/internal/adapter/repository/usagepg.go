@@ -102,3 +102,28 @@ func (s *UsageSQL) UsageSeries(ctx context.Context, deploymentID string, res use
 	}
 	return out, rows.Err()
 }
+
+// UsageDays adds up every service of each deployment per UTC day, for days
+// starting in [from, to), ordered by day. An empty deploymentID reads every
+// deployment.
+func (s *UsageSQL) UsageDays(ctx context.Context, deploymentID string, from, to time.Time) ([]usecase.DayUsage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT deployment_id, bucket, SUM(cpu_seconds), SUM(mem_byte_seconds), MAX(seconds)
+		FROM container_usage
+		WHERE resolution = 'day' AND bucket >= $1 AND bucket < $2 AND ($3 = '' OR deployment_id = $3)
+		GROUP BY deployment_id, bucket
+		ORDER BY bucket, deployment_id`, from, to, deploymentID)
+	if err != nil {
+		return nil, fmt.Errorf("query usage days: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []usecase.DayUsage{}
+	for rows.Next() {
+		var d usecase.DayUsage
+		if err := rows.Scan(&d.DeploymentID, &d.Day, &d.CPUSeconds, &d.MemByteSeconds, &d.Seconds); err != nil {
+			return nil, fmt.Errorf("scan usage day: %w", err)
+		}
+		d.Day = d.Day.UTC()
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
